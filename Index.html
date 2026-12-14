@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<title>AMDG Staff Portal</title>
+<style>
+  :root { --navy: #1F3A5F; }
+  body { font-family: system-ui, Arial, sans-serif; margin: 0; background: #f4f6fa; color: #222; }
+  header { background: var(--navy); color: #fff; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; }
+  header span { font-size: 13px; opacity: .85; }
+  main { padding: 20px; max-width: 1000px; margin: auto; }
+  .card { background: #fff; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee; font-size: 14px; vertical-align: top; }
+  th { width: 35%; color: #555; font-weight: 600; }
+  button { background: var(--navy); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; cursor: pointer; margin: 0 6px 6px 0; }
+  button.secondary { background: #e5e9f0; color: #222; }
+  button.danger { background: #b42318; }
+  input, select, textarea { width: 100%; padding: 8px; border: 1px solid #ccd; border-radius: 6px; box-sizing: border-box; margin: 4px 0 10px; font: inherit; }
+  label { display: block; font-size: 13px; color: #444; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .badge { padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #e5e9f0; }
+  .hidden { display: none; }
+  .msg { padding: 10px; border-radius: 6px; margin-bottom: 12px; }
+  .err { background: #fde8e7; color: #8a1c14; }
+  .ok { background: #e6f6ec; color: #17603a; }
+  img.photo, .photo { width: 120px; height: 140px; object-fit: cover; border-radius: 6px; background: #dde; display: block; margin-bottom: 8px; }
+  tbody tr:hover { background: #f5f8fc; }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <strong>AMDG Staff &amp; Intern Portal</strong>
+  <span id="who"></span>
+</header>
+<main>
+  <div id="msg"></div>
+
+  <div id="loading" class="card">Loading…</div>
+  <div id="denied" class="card hidden"></div>
+
+  <!-- Staff / intern view -->
+  <div id="selfView" class="card hidden">
+    <h2>My profile</h2>
+    <div id="selfBody"></div>
+    <button onclick="downloadCard(me.staff.id)">Get my ID card</button>
+    <div id="selfCard"></div>
+  </div>
+
+  <!-- Admin view -->
+  <div id="adminView" class="hidden">
+    <div class="card">
+      <div class="grid">
+        <input id="search" placeholder="Search name, email or ID" oninput="loadList()">
+        <select id="filter" onchange="loadList()">
+          <option value="All">All</option>
+          <option value="Staff">Staff</option>
+          <option value="Internship">Interns</option>
+          <option value="Active">Active</option>
+          <option value="Disabled">Disabled</option>
+          <option value="Exited">Exited</option>
+        </select>
+      </div>
+      <button onclick="showForm(null)">+ New staff / intern</button>
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th>ID</th><th>Name</th><th>Email</th><th>Position</th><th>Department</th><th>Status</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div id="form" class="card hidden"></div>
+    <div id="detail" class="card hidden"></div>
+  </div>
+</main>
+
+<script>
+let me = null;
+let current = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hide = id => $(id).classList.add('hidden');
+const showEl = id => $(id).classList.remove('hidden');
+
+function show(id) {
+  ['loading', 'denied', 'selfView', 'adminView'].forEach(x => $(x).classList.toggle('hidden', x !== id));
+}
+
+function msg(t, ok) {
+  const d = $('msg');
+  d.textContent = t || '';
+  d.className = t ? 'msg ' + (ok ? 'ok' : 'err') : '';
+}
+
+function call(name, ...args) {
+  return new Promise((resolve, reject) => {
+    google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[name](...args);
+  });
+}
+
+const FIELD_DEFS = [
+  ['name', 'Full name', 'text'],
+  ['email', 'Login email (Google account)', 'email'],
+  ['mobile', 'Mobile number', 'tel'],
+  ['address', 'Full residential address', 'textarea'],
+  ['joinDate', 'Join date', 'date'],
+  ['position', 'Position', 'select'],
+  ['role', 'Role / designation', 'text'],
+  ['department', 'Department', 'text'],
+  ['notes', 'Admin notes', 'textarea']
+];
+
+function infoRows(s) {
+  return [
+    ['ID', s.id], ['Position', s.position], ['Role', s.role], ['Department', s.department],
+    ['Email', s.email], ['Mobile', s.mobile], ['Address', s.address], ['Joined', s.joinDate],
+    ['Status', s.status], ['Exit date', s.exitDate], ['Exit reason', s.exitReason], ['Admin notes', s.notes]
+  ].map(([a, b]) => `<tr><th>${a}</th><td>${esc(b || '—')}</td></tr>`).join('');
+}
+
+function photoHtml(p) {
+  return p ? `<img class="photo" src="${p}" alt="Photo">` : '<div class="photo"></div>';
+}
+
+async function init() {
+  try {
+    me = await call('getSession');
+    $('who').textContent = me.email + (me.isAdmin ? ' (admin)' : '');
+    if (me.isAdmin) {
+      show('adminView');
+      await loadList();
+    } else {
+      show('selfView');
+      const p = await call('getPhoto', me.staff.id);
+      $('selfBody').innerHTML = `<div class="grid"><div>${photoHtml(p)}</div><div><table>${infoRows(me.staff)}</table></div></div>`;
+    }
+  } catch (e) {
+    $('denied').textContent = e.message;
+    show('denied');
+  }
+}
+
+async function loadList() {
+  try {
+    const rows = await call('listStaff', $('filter').value, $('search').value);
+    $('rows').innerHTML = rows.map(r => `
+      <tr style="cursor:pointer" onclick="openDetail('${esc(r.id)}')">
+        <td>${esc(r.id)}</td><td>${esc(r.name)}</td><td>${esc(r.email)}</td>
+        <td>${esc(r.position)}</td><td>${esc(r.department)}</td>
+        <td><span class="badge">${esc(r.status)}</span></td>
+      </tr>`).join('') || '<tr><td colspan="6">No records</td></tr>';
+  } catch (e) { msg(e.message); }
+}
+
+function showForm(s) {
+  s = s || {};
+  const fields = FIELD_DEFS.map(([k, label, t]) => {
+    let input;
+    if (t === 'textarea') input = `<textarea id="f_${k}" rows="2">${esc(s[k])}</textarea>`;
+    else if (t === 'select') input = `<select id="f_${k}">${['Staff', 'Internship'].map(o => `<option ${s[k] === o ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+    else input = `<input id="f_${k}" type="${t}" value="${esc(s[k])}">`;
+    return `<label>${label}${input}</label>`;
+  }).join('');
+  $('form').innerHTML = `
+    <h3>${s.id ? 'Edit ' + esc(s.id) : 'New staff / intern'}</h3>
+    <div class="grid">${fields}</div>
+    <button onclick="submitForm('${esc(s.id || '')}')">Save</button>
+    <button class="secondary" onclick="hide('form')">Cancel</button>`;
+  showEl('form');
+  $('form').scrollIntoView();
+}
+
+async function submitForm(id) {
+  const data = { id: id };
+  FIELD_DEFS.forEach(([k]) => data[k] = $('f_' + k).value);
+  try {
+    const savedId = await call('saveStaff', data);
+    msg('Saved.', true);
+    hide('form');
+    await loadList();
+    await openDetail(savedId);
+  } catch (e) { msg(e.message); }
+}
+
+async function openDetail(id) {
+  try {
+    const s = await call('getStaff', id);
+    const p = await call('getPhoto', id);
+    current = s;
+    const exited = s.status === 'Exited';
+    $('detail').innerHTML = `
+      <div class="grid">
+        <div>
+          ${photoHtml(p)}
+          <label>Replace photo (JPG/PNG)<input type="file" accept="image/jpeg,image/png" onchange="onPhoto(this.files[0])"></label>
+        </div>
+        <div>
+          <h3>${esc(s.name)} <span class="badge">${esc(s.status)}</span></h3>
+          <table>${infoRows(s)}</table>
+        </div>
+      </div>
+      <h4>Actions</h4>
+      <button onclick='showForm(current)'>Edit details</button>
+      <button onclick="makeCard()">Generate ID card</button>
+      ${s.cardId ? `<button class="secondary" onclick="downloadCard('${esc(s.id)}')">Get current ID card</button>` : ''}
+      <div id="cardLink"></div>
+      <h4>Access</h4>
+      ${s.status === 'Active' ? `<button class="danger" onclick="setStatus('Disabled')">Disable access</button>` : ''}
+      ${s.status !== 'Active' ? `<button onclick="setStatus('Active')">Reactivate</button>` : ''}
+      ${!exited ? `
+        <div class="grid">
+          <label>Exit date<input id="exitDate" type="date"></label>
+          <label>Reason for exit (optional)<input id="exitReason"></label>
+        </div>
+        <button class="danger" onclick="setStatus('Exited')">Record exit</button>` : ''}`;
+    showEl('detail');
+    hide('form');
+    $('detail').scrollIntoView();
+  } catch (e) { msg(e.message); }
+}
+
+async function setStatus(status) {
+  const exitDate = status === 'Exited' ? ($('exitDate').value || '') : '';
+  const reason = status === 'Exited' ? ($('exitReason').value || '') : '';
+  if (status === 'Exited' && !exitDate) return msg('Pick an exit date.');
+  try {
+    await call('setStatus', current.id, status, exitDate, reason);
+    msg('Status updated: ' + status + '.', true);
+    await loadList();
+    await openDetail(current.id);
+  } catch (e) { msg(e.message); }
+}
+
+function toJpegBase64(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const max = 400;
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * scale);
+      c.height = Math.round(img.height * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', 0.85).split(',')[1]);
+    };
+    img.onerror = () => reject(new Error('Could not read that image.'));
+    img.src = url;
+  });
+}
+
+async function onPhoto(file) {
+  if (!file) return;
+  try {
+    const b64 = await toJpegBase64(file);
+    await call('uploadPhoto', current.id, b64, 'image/jpeg', file.name);
+    msg('Photo updated.', true);
+    await openDetail(current.id);
+  } catch (e) { msg(e.message); }
+}
+
+async function makeCard() {
+  try {
+    await call('makeIdCard', current.id);
+    msg('ID card generated.', true);
+    await openDetail(current.id);
+    await downloadCard(current.id);
+  } catch (e) { msg(e.message); }
+}
+
+async function downloadCard(id) {
+  try {
+    const r = await call('getCard', id);
+    const html = r
+      ? `<p><a href="${r.url}" target="_blank">Open ID card PDF (${esc(r.name)})</a></p>`
+      : '<p>No ID card has been generated yet.</p>';
+    if (me && !me.isAdmin) $('selfCard').innerHTML = html;
+    else $('cardLink').innerHTML = html;
+  } catch (e) { msg(e.message); }
+}
+
+init();
+</script>
+</body>
+</html>
