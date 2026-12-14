@@ -1,0 +1,108 @@
+//! ID card PDF: 54 x 85.6 mm, portrait, built with printpdf.
+
+use crate::model::Staff;
+use anyhow::{Context, Result};
+use printpdf::*;
+
+const LOGO_PNG: &[u8] = include_bytes!("../assets/amdg-logo.png");
+
+// Brand colour (placeholder navy). Replace with the official colour.
+const BRAND: (f32, f32, f32) = (0.12, 0.23, 0.37);
+
+const W_MM: f32 = 54.0;
+const H_MM: f32 = 85.6;
+
+/// Rough centring: Helvetica averages about 0.55 em per character.
+fn centred_x(text: &str, size_pt: f32) -> f32 {
+    let width_mm = text.chars().count() as f32 * size_pt * 0.55 * 25.4 / 72.0;
+    ((W_MM - width_mm) / 2.0).max(2.0)
+}
+
+/// Places an image so it is `target_w` x `target_h` mm, with its bottom-left at (x, y).
+fn place_image(
+    layer: &PdfLayerReference,
+    img: printpdf::image_crate::DynamicImage,
+    x: f32,
+    y: f32,
+    target_w: f32,
+    target_h: f32,
+) {
+    const DPI: f32 = 300.0;
+    let natural_w = img.width() as f32 / DPI * 25.4;
+    let natural_h = img.height() as f32 / DPI * 25.4;
+    let image = Image::from_dynamic_image(&img);
+    image.add_to_layer(
+        layer.clone(),
+        ImageTransform {
+            translate_x: Some(Mm(x)),
+            translate_y: Some(Mm(y)),
+            scale_x: Some(target_w / natural_w),
+            scale_y: Some(target_h / natural_h),
+            dpi: Some(DPI),
+            ..Default::default()
+        },
+    );
+}
+
+/// Converts an uploaded JPG/PNG to a JPEG no larger than 400 px, for storage and the card.
+pub fn normalize_photo(raw: &[u8]) -> Result<Vec<u8>> {
+    use printpdf::image_crate::{load_from_memory, ImageOutputFormat};
+    let img = load_from_memory(raw).context("not an image")?;
+    let small = img.thumbnail(400, 400);
+    let mut out = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut out, ImageOutputFormat::Jpeg(85)).context("JPEG encode")?;
+    Ok(out.into_inner())
+}
+
+pub fn build(staff: &Staff, photo_jpeg: Option<&[u8]>) -> Result<Vec<u8>> {
+    let (doc, page, layer_id) = PdfDocument::new("AMDG ID Card", Mm(W_MM), Mm(H_MM), "Card");
+    let layer = doc.get_page(page).get_layer(layer_id);
+    let bold = doc.add_builtin_font(BuiltinFont::HelveticaBold)?;
+    let regular = doc.add_builtin_font(BuiltinFont::Helvetica)?;
+    let navy = Color::Rgb(Rgb::new(BRAND.0, BRAND.1, BRAND.2, None));
+    let ink = Color::Rgb(Rgb::new(0.15, 0.15, 0.15, None));
+
+    let text = |t: &str, y_mm: f32, size: f32, font: &IndirectFontRef, color: &Color| {
+        layer.set_fill_color(color.clone());
+        layer.use_text(t, size, Mm(centred_x(t, size)), Mm(y_mm), font);
+    };
+
+    // Logo at the top
+    let logo = printpdf::image_crate::load_from_memory(LOGO_PNG).context("logo decode")?;
+    let logo_w = 40.0;
+    let logo_h = logo_w * logo.height() as f32 / logo.width() as f32;
+    let mut y = H_MM - 4.0 - logo_h;
+    place_image(&layer, logo, (W_MM - logo_w) / 2.0, y, logo_w, logo_h);
+
+    y -= 3.0;
+    text("Staff & Intern ID Card", y, 6.5, &regular, &ink);
+    y -= 2.0;
+
+    if let Some(bytes) = photo_jpeg {
+        let photo = printpdf::image_crate::load_from_memory(bytes).context("photo decode")?;
+        let (pw, ph) = (26.0, 31.0);
+        y -= ph;
+        place_image(&layer, photo, (W_MM - pw) / 2.0, y, pw, ph);
+        y -= 3.0;
+    }
+
+    y -= 4.0;
+    text(&staff.name, y, 11.0, &bold, &ink);
+    y -= 3.5;
+    let pos = if staff.role.is_empty() {
+        staff.position.clone()
+    } else {
+        format!("{} · {}", staff.position, staff.role)
+    };
+    text(&pos, y, 8.0, &regular, &ink);
+    y -= 3.0;
+    text(&staff.department, y, 8.0, &regular, &ink);
+    y -= 3.5;
+    text(&format!("ID: {}", staff.id), y, 8.5, &bold, &navy);
+    y -= 3.0;
+    text(&format!("Joined: {}", staff.join_date), y, 7.0, &regular, &ink);
+
+    let mut buf: Vec<u8> = Vec::new();
+    doc.save(&mut std::io::BufWriter::new(&mut buf)).context("PDF save")?;
+    Ok(buf)
+}
