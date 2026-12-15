@@ -1,4 +1,5 @@
 import type {
+  DayRow,
   Marked,
   Me,
   Payment,
@@ -7,6 +8,7 @@ import type {
   SaveResult,
   Staff,
   StaffInput,
+  SessionRow,
   Summary,
   Verified,
 } from "./types";
@@ -81,9 +83,21 @@ export const api = {
   verify: (id: string, code: string) => request<Verified>("GET", `/api/verify/${enc(id)}${qs({ t: code })}`),
 
   markAttendance: (form: FormData) => postForm<Marked>("/api/attendance/mark", form),
+  myDay: (staffId: string) => request<DayRow>("GET", `/api/attendance/my/day${qs({ staff_id: staffId })}`),
+  /** Public: check in or out by scanning an ID card's QR code. No sign-in needed. */
+  scanCard: (body: { url: string; lat?: number; lng?: number }) =>
+    request<Marked>("POST", "/api/attendance/scan", body),
   attendanceSummary: (params: Record<string, string | number | undefined>) =>
     request<Summary>("GET", `/api/attendance/summary${qs(params)}`),
   attendanceCsvUrl: (params: Record<string, string | number | undefined>) => `/api/attendance/export.csv${qs(params)}`,
+  /** Admin: every check-in/check-out in a date range. */
+  sessions: (params: Record<string, string | number | undefined>) =>
+    request<SessionRow[]>("GET", `/api/attendance/sessions${qs(params)}`),
+  sessionsCsvUrl: (params: Record<string, string | number | undefined>) =>
+    `/api/attendance/sessions.csv${qs(params)}`,
+  /** A staff member's own check-ins/check-outs in a date range (admins may name any staff member). */
+  myHistory: (staffId: string, from: string, to: string) =>
+    request<SessionRow[]>("GET", `/api/attendance/my/history${qs({ staff_id: staffId, from, to })}`),
 
   paymentReport: (period: string, f: ReportFilters) =>
     request<PayRow[]>("GET", `/api/payments/report${qs({ period, ...f })}`),

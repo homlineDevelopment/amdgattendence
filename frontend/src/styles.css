@@ -361,6 +361,21 @@ label {
   margin-top: 8px;
   border: 1px solid var(--line);
 }
+.camera-box {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-bottom: 10px;
+}
+.camera-box video {
+  width: 100%;
+  max-width: 420px;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  background: #0d1420;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
 .big-ok {
   font-size: 16px;
   padding: 16px;
@@ -419,6 +434,134 @@ label {
 }
 
 /* ---------- motion ---------- */
+/* Sign-in page: "Scan to take attendance" */
+/* "Scan to take attendance" button with an animated QR icon */
+.scan-to-mark .scan-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 18px;
+  font-size: 1rem;
+  background: #2f7d5b;
+  animation: scan-glow 2.4s ease-in-out infinite;
+}
+.scan-to-mark.inline .scan-icon-button {
+  width: auto;
+  padding: 8px 14px;
+  font-size: 0.95rem;
+}
+.scan-icon {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  overflow: visible;
+}
+.scan-icon rect {
+  fill: currentColor;
+  stroke: none;
+}
+.scan-icon-line {
+  stroke: #ffd98a;
+  animation: scan-icon-sweep 1.8s ease-in-out infinite;
+}
+@keyframes scan-icon-sweep {
+  0%, 100% { transform: translateY(-6px); }
+  50% { transform: translateY(6px); }
+}
+@keyframes scan-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(47, 125, 91, 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(47, 125, 91, 0); }
+}
+.scan-bar {
+  margin: 4px 0 12px;
+}
+/* Small status labels in the attendance tables */
+.tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+.tag.warn {
+  background: #fdf1dc;
+  color: #8a5a00;
+}
+.scan-panel {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.scan-qr {
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+  aspect-ratio: 1;
+  border: 2px solid #1f3a5f;
+  border-radius: 12px;
+  background: #0f1d2e;
+  overflow: hidden;
+  animation: scan-float 3.2s ease-in-out infinite;
+}
+.scan-qr video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* A light bar that sweeps down over the code, like a scanner */
+.scan-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, #2f7d5b, transparent);
+  box-shadow: 0 0 10px #2f7d5b;
+  animation: scan-sweep 2.4s ease-in-out infinite;
+}
+@keyframes scan-sweep {
+  0% { top: 0; opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { top: calc(100% - 4px); opacity: 0; }
+}
+@keyframes scan-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+/* Staff check-in card */
+.attendance-card .attendance-actions {
+  margin: 12px 0;
+  gap: 12px;
+}
+.attendance-actions button {
+  min-width: 140px;
+  padding: 12px 18px;
+  font-size: 1rem;
+}
+.attendance-actions .check-in {
+  background: #2f7d5b;
+}
+.attendance-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.session-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

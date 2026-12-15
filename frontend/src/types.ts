@@ -58,11 +58,30 @@ export interface Verified {
 }
 
 export interface Marked {
-  action: "Check-in" | "Check-out";
+  action: "Login" | "Logout";
   staff_id: string;
   name: string;
   date: string;
   time: string;
+}
+
+export interface DaySession {
+  id: number;
+  login_at: string;
+  logout_at: string;
+  minutes: number | null;
+  open: boolean;
+}
+
+/** One staff member's attendance for one day (Asia/Kolkata). */
+export interface DayRow {
+  staff_id: string;
+  name: string;
+  date: string;
+  status: string;
+  completed_minutes: number;
+  break_minutes: number;
+  sessions: DaySession[];
 }
 
 export interface SummaryRow {
@@ -92,6 +111,20 @@ export interface PayRow {
   earned: number;
   paid: number;
   balance: number;
+}
+
+/** One check-in/check-out pair (a session). Times are UTC; show them in IST. */
+export interface SessionRow {
+  id: number;
+  staff_id: string;
+  name: string;
+  department: string;
+  date: string;
+  login_at: string;
+  logout_at: string;
+  minutes: number | null;
+  open: boolean;
+  incomplete: boolean;
 }
 
 export interface Payment {

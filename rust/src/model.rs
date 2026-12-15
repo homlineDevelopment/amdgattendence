@@ -1,10 +1,10 @@
-//! Staff records, photos, ID cards, attendance and payments: the business rules.
+//! Staff records, photos, ID cards and payments: the business rules.
+//! Attendance rules are in attendance.rs.
 
-use crate::{auth, card, db, AppState};
+use crate::{attendance, auth, card, db, AppState};
 use anyhow::{anyhow, bail, Result};
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 
 pub const POSITIONS: [&str; 2] = ["Staff", "Internship"];
 pub const STATUSES: [&str; 3] = ["Active", "Disabled", "Exited"];
@@ -73,7 +73,7 @@ pub struct StatusForm {
     pub reason: String,
 }
 
-/// Filters shared by the attendance and payment reports. Empty or "All" means no filter.
+/// Filters shared by the reports. Empty or "All" means no filter.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Filters {
@@ -83,8 +83,8 @@ pub struct Filters {
     pub q: String,
 }
 
-/// One day of attendance for one staff member.
-#[derive(Clone, Default, Serialize)]
+/// One row of the old one-row-per-day attendance table. Kept only so existing data can be migrated.
+#[derive(Clone, Default)]
 pub struct Attendance {
     pub staff_id: String,
     pub date: String,
@@ -110,34 +110,14 @@ pub struct Payment {
     pub created_at: String,
 }
 
-/// Returned after a check-in or check-out is recorded.
+/// Returned after a login or logout is recorded.
 #[derive(Serialize)]
 pub struct Marked {
-    pub action: String, // "Check-in" or "Check-out"
+    pub action: String, // "Login" or "Logout"
     pub staff_id: String,
     pub name: String,
-    pub date: String,
-    pub time: String,
-}
-
-/// One row of the attendance summary (monthly or yearly).
-#[derive(Serialize)]
-pub struct SummaryRow {
-    pub id: String,
-    pub name: String,
-    pub position: String,
-    pub department: String,
-    pub status: String,
-    pub counts: Vec<u32>,
-    pub total: u32,
-}
-
-/// Monthly (one column per day, 1 = present) or yearly (one column per month, days present).
-#[derive(Serialize)]
-pub struct Summary {
-    pub kind: String, // "month" or "year"
-    pub columns: Vec<String>,
-    pub rows: Vec<SummaryRow>,
+    pub date: String,   // Asia/Kolkata
+    pub time: String,   // Asia/Kolkata, HH:MM:SS
 }
 
 /// One row of the payments report for a month.
@@ -216,23 +196,17 @@ fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
-/// Server-local date (YYYY-MM-DD) and time (HH:MM:SS).
-fn local_now() -> (String, String) {
-    let n = chrono::Local::now();
-    (n.format("%Y-%m-%d").to_string(), n.format("%H:%M:%S").to_string())
-}
-
-fn is_date(s: &str) -> bool {
+pub fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 10 && b[4] == b'-' && b[7] == b'-' && s.chars().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
-fn ymd(year: i32, month: u32, day: u32) -> Result<NaiveDate> {
+pub fn ymd(year: i32, month: u32, day: u32) -> Result<NaiveDate> {
     NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| anyhow!("Invalid date {year}-{month:02}-{day:02}."))
 }
 
 /// Runs a database operation with the connection lock held for its duration only.
-fn with_db<T>(st: &AppState, f: impl FnOnce(&mut rusqlite::Connection) -> Result<T>) -> Result<T> {
+pub fn with_db<T>(st: &AppState, f: impl FnOnce(&mut rusqlite::Connection) -> Result<T>) -> Result<T> {
     let mut conn = st.db.lock().map_err(|_| anyhow!("database lock poisoned"))?;
     f(&mut conn)
 }
@@ -254,7 +228,8 @@ pub fn verify_card(st: &AppState, id: &str, code: &str) -> Option<Staff> {
     with_db(st, |c| db::get(c, id)).ok().flatten()
 }
 
-fn matches(s: &Staff, f: &Filters) -> bool {
+/// True if a staff record matches the filters.
+pub fn matches(s: &Staff, f: &Filters) -> bool {
     let pick = |v: &str| !v.is_empty() && v != "All";
     if pick(&f.position) && s.position != f.position {
         return false;
@@ -452,7 +427,7 @@ pub async fn set_status(st: &AppState, id: &str, f: StatusForm) -> Result<Option
     }
 }
 
-/// Permanently deletes a record with its photo and ID card, and its attendance and payments.
+/// Permanently deletes a record with its photo and ID card. Its attendance sessions and payments are removed too.
 pub async fn delete(st: &AppState, id: &str) -> Result<()> {
     let s = find(st, id).await?;
     for fid in [&s.photo_id, &s.card_id] {
@@ -497,109 +472,14 @@ pub async fn card_bytes(st: &AppState, id: &str) -> Result<Vec<u8>> {
     with_db(st, |c| db::get_file(c, &s.card_id))?.ok_or_else(|| anyhow!("ID card file is missing."))
 }
 
-// ---------- attendance ----------
-
-/// Records a check-in (first scan of the day) or check-out (second scan) for an Active staff member,
-/// with the ID card photo and the current location.
-pub async fn mark_attendance(st: &AppState, staff_id: &str, photo: &[u8], lat: f64, lng: f64) -> Result<Marked> {
-    let s = find(st, staff_id).await?;
-    if s.status != "Active" {
-        bail!("{} is not active, so attendance cannot be taken.", s.id);
-    }
-    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lng) {
-        bail!("Location is not valid. Allow location access and try again.");
-    }
-    if photo.is_empty() || photo.len() > MAX_PHOTO_BYTES {
-        bail!("ID card photo is missing or too large.");
-    }
-    let (date, time) = local_now();
-    let mut row = with_db(st, |c| db::attendance_get(c, &s.id, &date))?
-        .unwrap_or(Attendance { staff_id: s.id.clone(), date: date.clone(), ..Default::default() });
-    let is_checkin = row.in_time.is_empty();
-    if !is_checkin && !row.out_time.is_empty() {
-        bail!("{} has already checked in and out today.", s.name);
-    }
-
-    let jpeg = card::normalize_photo(photo)?;
-    let ts = now();
-    let photo_id = with_db(st, |c| db::put_file(c, "image/jpeg", &jpeg, &ts))?;
-    if is_checkin {
-        row.in_time = time.clone();
-        row.in_lat = lat;
-        row.in_lng = lng;
-        row.in_photo_id = photo_id;
-    } else {
-        row.out_time = time.clone();
-        row.out_lat = lat;
-        row.out_lng = lng;
-        row.out_photo_id = photo_id;
-    }
-    with_db(st, |c| db::attendance_put(c, &row))?;
-    Ok(Marked {
-        action: if is_checkin { "Check-in" } else { "Check-out" }.to_string(),
-        staff_id: s.id,
-        name: s.name,
-        date,
-        time,
-    })
-}
-
-/// Monthly (when `month` is given) or yearly attendance for all staff who match the filters.
-pub async fn attendance_summary(st: &AppState, year: i32, month: Option<u32>, f: &Filters) -> Result<Summary> {
-    let (from, to, kind, columns) = match month {
-        Some(m) => {
-            let first = ymd(year, m, 1)?;
-            let next = if m == 12 { ymd(year + 1, 1, 1)? } else { ymd(year, m + 1, 1)? };
-            let last = next.pred_opt().ok_or_else(|| anyhow!("Invalid month."))?;
-            let cols: Vec<String> = (1..=last.day()).map(|d| d.to_string()).collect();
-            (first, last, "month", cols)
-        }
-        None => {
-            let cols: Vec<String> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            (ymd(year, 1, 1)?, ymd(year, 12, 31)?, "year", cols)
-        }
-    };
-    let records = with_db(st, |c| db::attendance_range(c, &from.to_string(), &to.to_string()))?;
-    let mut present: HashMap<String, Vec<String>> = HashMap::new();
-    for r in records.iter().filter(|r| !r.in_time.is_empty()) {
-        present.entry(r.staff_id.clone()).or_default().push(r.date.clone());
-    }
-
-    let mut rows = Vec::new();
-    for s in all(st).await?.into_iter().filter(|s| matches(s, f)) {
-        let dates: HashSet<&String> = present.get(&s.id).map(|v| v.iter().collect()).unwrap_or_default();
-        let counts: Vec<u32> = match month {
-            Some(m) => (1..=columns.len() as u32)
-                .map(|d| u32::from(dates.contains(&ymd(year, m, d).map(|x| x.to_string()).unwrap_or_default())))
-                .collect(),
-            None => (1..=12u32)
-                .map(|m| dates.iter().filter(|d| d[5..7].parse::<u32>().ok() == Some(m)).count() as u32)
-                .collect(),
-        };
-        let total = counts.iter().sum();
-        rows.push(SummaryRow {
-            id: s.id,
-            name: s.name,
-            position: s.position,
-            department: s.department,
-            status: s.status,
-            counts,
-            total,
-        });
-    }
-    Ok(Summary { kind: kind.to_string(), columns, rows })
-}
-
 // ---------- payments ----------
 
 fn valid_period(period: &str) -> bool {
-    NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d").is_ok() && period.len() == 7
+    period.len() == 7 && NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d").is_ok()
 }
 
 /// Payment report for one month: days present, earned (days x rate), paid, and balance.
+/// Days present are the distinct days with at least one attendance session.
 pub async fn payment_report(st: &AppState, period: &str, f: &Filters) -> Result<Vec<PayRow>> {
     if !valid_period(period) {
         bail!("Period must be a month like 2026-12.");
@@ -608,14 +488,10 @@ pub async fn payment_report(st: &AppState, period: &str, f: &Filters) -> Result<
     let from = ymd(y, m, 1)?;
     let next = if m == 12 { ymd(y + 1, 1, 1)? } else { ymd(y, m + 1, 1)? };
     let to = next.pred_opt().ok_or_else(|| anyhow!("Invalid month."))?;
-    let records = with_db(st, |c| db::attendance_range(c, &from.to_string(), &to.to_string()))?;
+    let days = with_db(st, |c| attendance::present_days(c, &from.to_string(), &to.to_string()))?;
     let payments = with_db(st, |c| db::payments_in_period(c, period))?;
 
-    let mut days: HashMap<String, u32> = HashMap::new();
-    for r in records.iter().filter(|r| !r.in_time.is_empty()) {
-        *days.entry(r.staff_id.clone()).or_default() += 1;
-    }
-    let mut paid: HashMap<String, i64> = HashMap::new();
+    let mut paid: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     for p in &payments {
         *paid.entry(p.staff_id.clone()).or_default() += p.amount;
     }

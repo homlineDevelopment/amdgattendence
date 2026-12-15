@@ -2,6 +2,7 @@
 //! The React frontend (../frontend) is served from FRONTEND_DIR, so the app runs on one address.
 
 mod api;
+mod attendance;
 mod auth;
 mod card;
 mod db;
@@ -10,7 +11,7 @@ mod model;
 use anyhow::{anyhow, bail, Result};
 use axum::{
     extract::DefaultBodyLimit,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use std::{path::Path, sync::Arc};
@@ -91,7 +92,20 @@ async fn main() -> Result<()> {
         .route("/api/staff/:id/card", get(api::card_get).post(api::card_post))
         .route("/api/verify/:id", get(api::verify))
         .route("/api/cards/rebuild", post(api::rebuild_cards))
+        .route("/api/attendance/scan", post(api::card_scan))
+        .route("/api/attendance/identify", post(api::identify))
         .route("/api/attendance/mark", post(api::mark_attendance))
+        .route("/api/attendance/my/day", get(api::my_day))
+        .route("/api/attendance/my/week", get(api::my_week))
+        .route("/api/attendance/my/history", get(api::my_history))
+        .route("/api/attendance/working", get(api::working))
+        .route("/api/attendance/daily", get(api::daily))
+        .route("/api/attendance/daily.csv", get(api::daily_csv))
+        .route("/api/attendance/weekly", get(api::weekly))
+        .route("/api/attendance/sessions", get(api::sessions))
+        .route("/api/attendance/sessions.csv", get(api::sessions_csv))
+        .route("/api/attendance/sessions/:id", put(api::correct))
+        .route("/api/attendance/sessions/:id/audit", get(api::session_audit))
         .route("/api/attendance/summary", get(api::attendance_summary))
         .route("/api/attendance/export.csv", get(api::attendance_csv))
         .route("/api/payments", post(api::record_payment))

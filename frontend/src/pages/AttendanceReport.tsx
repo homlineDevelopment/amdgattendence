@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { errorText, Flash, type Notice } from "../ui";
-import type { Summary } from "../types";
+import { clockIst, errorText, Flash, hm, pad2, type Notice } from "../ui";
+import { ScanToMark } from "../ScanToMark";
+import type { SessionRow, Summary } from "../types";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
+type View = "month" | "year" | "details";
+
 export function AttendanceReport() {
   const now = new Date();
-  const [mode, setMode] = useState<"month" | "year">("month");
+  const [view, setView] = useState<View>("month");
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [position, setPosition] = useState("All");
@@ -16,50 +19,76 @@ export function AttendanceReport() {
   const [q, setQ] = useState("");
   const [term, setTerm] = useState("");
   const [data, setData] = useState<Summary | null>(null);
+  const [sessions, setSessions] = useState<SessionRow[] | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  const monthParam = mode === "month" ? month : undefined;
+  const monthParam = view === "year" ? undefined : month;
   const filters = { position, status, department, q: term };
+  // The details view covers one calendar month: first to last day.
+  const lastDay = new Date(year, month, 0).getDate();
+  const from = `${year}-${pad2(month)}-01`;
+  const to = `${year}-${pad2(month)}-${pad2(lastDay)}`;
 
   useEffect(() => {
     let active = true;
-    setData(null);
-    api
-      .attendanceSummary({ year, month: monthParam, ...filters })
-      .then((s) => {
-        if (active) setData(s);
-      })
-      .catch((e) => {
-        if (active) setNotice({ ok: false, msg: errorText(e) });
-      });
+    setNotice(null);
+    if (view === "details") {
+      setSessions(null);
+      api
+        .sessions({ from, to, ...filters })
+        .then((rows) => {
+          if (active) setSessions(rows);
+        })
+        .catch((e) => {
+          if (active) setNotice({ ok: false, msg: errorText(e) });
+        });
+    } else {
+      setData(null);
+      api
+        .attendanceSummary({ year, month: monthParam, ...filters })
+        .then((s) => {
+          if (active) setData(s);
+        })
+        .catch((e) => {
+          if (active) setNotice({ ok: false, msg: errorText(e) });
+        });
+    }
     return () => {
       active = false;
     };
     // filters are primitives captured above; re-run when any of them change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [year, monthParam, position, status, department, term]);
+  }, [view, year, month, position, status, department, term]);
 
-  const csvUrl = api.attendanceCsvUrl({ year, month: monthParam, ...filters });
+  const csvUrl =
+    view === "details"
+      ? api.sessionsCsvUrl({ from, to, ...filters })
+      : api.attendanceCsvUrl({ year, month: monthParam, ...filters });
   const cellText = (count: number) => (data?.kind === "month" ? (count ? "✓" : "") : String(count));
+  const totalMinutes = (sessions ?? []).reduce((sum, s) => sum + (s.minutes ?? 0), 0);
 
   return (
     <>
       <Flash notice={notice} />
       <div className="card">
         <h2>Attendance reports</h2>
+        <div className="scan-bar">
+          <ScanToMark inline />
+        </div>
         <div className="toolbar">
           <label>
             View
-            <select value={mode} onChange={(e) => setMode(e.target.value as "month" | "year")}>
+            <select value={view} onChange={(e) => setView(e.target.value as View)}>
               <option value="month">Monthly (day by day)</option>
               <option value="year">Yearly (month totals)</option>
+              <option value="details">Check-in / check-out details</option>
             </select>
           </label>
           <label>
             Year
             <input type="number" min={2000} max={2100} value={year} onChange={(e) => setYear(Number(e.target.value))} />
           </label>
-          {mode === "month" && (
+          {view !== "year" && (
             <label>
               Month
               <select value={month} onChange={(e) => setMonth(Number(e.target.value))}>
@@ -109,52 +138,100 @@ export function AttendanceReport() {
           </a>
         </div>
         <p className="muted">
-          {mode === "month"
-            ? `${MONTHS[month - 1]} ${year}: ✓ = present that day. Total = days present.`
-            : `${year}: each column shows the days present in that month.`}
+          {view === "month" && `${MONTHS[month - 1]} ${year}: ✓ = present that day. Total = days present.`}
+          {view === "year" && `${year}: each column shows the days present in that month.`}
+          {view === "details" &&
+            `${MONTHS[month - 1]} ${year}: one line per check-in and check-out. "Still in" = not checked out yet. "No check-out" = the day ended without a check-out.`}
         </p>
       </div>
 
-      <div className="card table-wrap">
-        {!data ? (
-          <p className="muted">Loading…</p>
-        ) : data.rows.length === 0 ? (
-          <p className="muted">No staff match these filters.</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Name</th>
-                <th>Position</th>
-                {data.columns.map((c) => (
-                  <th key={c} className="num">
-                    {c}
-                  </th>
-                ))}
-                <th className="num">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.id}</td>
-                  <td>{r.name}</td>
-                  <td>{r.position}</td>
-                  {r.counts.map((c, i) => (
-                    <td key={i} className="cell">
-                      {cellText(c)}
-                    </td>
+      {view === "details" ? (
+        <div className="card table-wrap">
+          {!sessions ? (
+            <p className="muted">Loading…</p>
+          ) : sessions.length === 0 ? (
+            <p className="muted">No check-ins match these filters.</p>
+          ) : (
+            <>
+              <p className="muted">
+                {sessions.length} {sessions.length === 1 ? "session" : "sessions"} · total time {hm(totalMinutes)}
+              </p>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>ID</th>
+                    <th>Name</th>
+                    <th>Department</th>
+                    <th>Check in</th>
+                    <th>Check out</th>
+                    <th className="num">Time worked</th>
+                    <th>Note</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sessions.map((s) => (
+                    <tr key={s.id}>
+                      <td>{s.date}</td>
+                      <td>{s.staff_id}</td>
+                      <td>{s.name}</td>
+                      <td>{s.department}</td>
+                      <td>{clockIst(s.login_at)}</td>
+                      <td>{s.open ? "—" : clockIst(s.logout_at)}</td>
+                      <td className="num">{s.minutes !== null ? hm(s.minutes) : "—"}</td>
+                      <td>
+                        {s.open && <span className="tag">Still in</span>}
+                        {s.incomplete && <span className="tag warn">No check-out</span>}
+                      </td>
+                    </tr>
                   ))}
-                  <td className="num">
-                    <strong>{r.total}</strong>
-                  </td>
+                </tbody>
+              </table>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="card table-wrap">
+          {!data ? (
+            <p className="muted">Loading…</p>
+          ) : data.rows.length === 0 ? (
+            <p className="muted">No staff match these filters.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Name</th>
+                  <th>Position</th>
+                  {data.columns.map((c) => (
+                    <th key={c} className="num">
+                      {c}
+                    </th>
+                  ))}
+                  <th className="num">Total</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+              </thead>
+              <tbody>
+                {data.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.id}</td>
+                    <td>{r.name}</td>
+                    <td>{r.position}</td>
+                    {r.counts.map((c, i) => (
+                      <td key={i} className="cell">
+                        {cellText(c)}
+                      </td>
+                    ))}
+                    <td className="num">
+                      <strong>{r.total}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </>
   );
 }

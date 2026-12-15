@@ -55,6 +55,32 @@ CREATE TABLE IF NOT EXISTS attendance (
     out_photo_id  TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (staff_id, date)
 );
+CREATE TABLE IF NOT EXISTS attendance_sessions (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id         TEXT NOT NULL,
+    date             TEXT NOT NULL,              -- IST date of the login, YYYY-MM-DD
+    login_at         TEXT NOT NULL,              -- RFC 3339, UTC (server clock)
+    logout_at        TEXT NOT NULL DEFAULT '',   -- '' while the session is open
+    login_photo_id   TEXT NOT NULL DEFAULT '',
+    logout_photo_id  TEXT NOT NULL DEFAULT '',
+    login_lat        REAL,
+    login_lng        REAL,
+    logout_lat       REAL,
+    logout_lng       REAL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_staff_date ON attendance_sessions (staff_id, date);
+CREATE INDEX IF NOT EXISTS idx_sessions_open ON attendance_sessions (logout_at);
+CREATE TABLE IF NOT EXISTS attendance_audit (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  INTEGER NOT NULL,
+    staff_id    TEXT NOT NULL,
+    action      TEXT NOT NULL,                   -- login | logout | correction
+    at          TEXT NOT NULL,                   -- server time when recorded (RFC 3339, UTC)
+    actor       TEXT NOT NULL,                   -- admin email who acted
+    reason      TEXT NOT NULL DEFAULT '',
+    before      TEXT NOT NULL DEFAULT '',        -- JSON: values before the change
+    after       TEXT NOT NULL DEFAULT ''         -- JSON: values after the change
+);
 CREATE TABLE IF NOT EXISTS payments (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     staff_id    TEXT NOT NULL,
@@ -82,6 +108,7 @@ pub fn open(path: &str) -> Result<Connection> {
     conn.execute_batch(SCHEMA)?;
     add_column_if_missing(&conn, "staff", "dob", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(&conn, "staff", "daily_rate", "INTEGER NOT NULL DEFAULT 0")?;
+    crate::attendance::migrate(&conn)?;
     Ok(conn)
 }
 
@@ -189,6 +216,7 @@ pub fn insert_new(conn: &mut Connection, mut s: Staff) -> Result<String> {
 pub fn delete_staff(conn: &mut Connection, id: &str) -> Result<()> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM attendance WHERE staff_id = ?1", [id])?;
+    tx.execute("DELETE FROM attendance_sessions WHERE staff_id = ?1", [id])?;
     tx.execute("DELETE FROM payments WHERE staff_id = ?1", [id])?;
     tx.execute("DELETE FROM staff WHERE id = ?1", [id])?;
     tx.commit()?;

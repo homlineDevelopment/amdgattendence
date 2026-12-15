@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { errorText, Shell } from "../ui";
+import { ScanToMark } from "../ScanToMark";
 
 export function Login({ onSignedIn }: { onSignedIn: () => void }) {
   const [email, setEmail] = useState("");
@@ -37,6 +38,11 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
           </label>
           <button disabled={busy}>Sign in</button>
         </form>
+      </div>
+      <div className="card narrow">
+        <h3>Mark attendance</h3>
+        <p className="muted">No sign-in needed. Scan the QR code on your ID card to check in or out. Check-out must be within 50 m of where you checked in.</p>
+        <ScanToMark />
       </div>
     </Shell>
   );

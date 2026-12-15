@@ -1,8 +1,9 @@
 //! JSON API used by the React frontend. Every route checks the signed-in user.
 
 use crate::{
+    attendance::{self, AuditEntry, DayRow, Identified, SessionRow, Summary, WeekRow},
     auth, card,
-    model::{self, Filters, Marked, Payment, PayRow, Staff, StaffForm, StatusForm, Summary},
+    model::{self, Filters, Marked, Payment, PayRow, Staff, StaffForm, StatusForm},
     AppState,
 };
 use anyhow::anyhow;
@@ -12,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
@@ -79,6 +81,23 @@ fn can_view(me: &Me, id: &str) -> bool {
     me.is_admin || me.staff.as_ref().map(|s| s.id == id).unwrap_or(false)
 }
 
+/// The staff member a personal attendance request is about. Staff always get themselves;
+/// admins must name a staff member.
+async fn person_for(st: &AppState, headers: &HeaderMap, requested: &str) -> ApiResult<String> {
+    let me = current_user(st, headers).await?;
+    if me.is_admin {
+        if requested.is_empty() {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "Choose a staff member."));
+        }
+        return Ok(requested.to_string());
+    }
+    let own = me.staff.map(|s| s.id).unwrap_or_default();
+    if !requested.is_empty() && requested != own {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "Not allowed."));
+    }
+    Ok(own)
+}
+
 fn csv_response(body: String, filename: &str) -> Response {
     (
         [
@@ -88,6 +107,15 @@ fn csv_response(body: String, filename: &str) -> Response {
         body,
     )
         .into_response()
+}
+
+fn filters(position: &str, department: &str, status: &str, q: &str) -> Filters {
+    Filters {
+        position: position.to_string(),
+        department: department.to_string(),
+        status: status.to_string(),
+        q: q.to_string(),
+    }
 }
 
 // ---------- sign-in ----------
@@ -292,12 +320,30 @@ pub async fn verify(State(st): State<Arc<AppState>>, Path(id): Path<String>, Que
     })))
 }
 
-// ---------- attendance ----------
+// ---------- kiosk: identify and login / logout ----------
 
-/// Check-in or check-out: multipart fields staff_id, lat, lng and photo (the ID card photo).
-pub async fn mark_attendance(State(st): State<Arc<AppState>>, headers: HeaderMap, mut mp: Multipart) -> ApiResult<Json<Marked>> {
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct IdentifyBody {
+    pub staff_id: String,
+}
+
+/// Looks up the staff member for the kiosk (QR scan or typed ID) and whether they are working.
+pub async fn identify(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(b): Json<IdentifyBody>) -> ApiResult<Json<Identified>> {
     require_admin(&st, &headers).await?;
+    let id = b.staff_id.trim().to_uppercase();
+    if id.is_empty() {
+        return Err(anyhow!("Enter the staff ID.").into());
+    }
+    Ok(Json(attendance::identify(&st, &id).await?))
+}
+
+/// Login or logout, decided by the server: a login when no session is open, otherwise a logout.
+/// Multipart fields: staff_id (required); lat, lng and photo (optional).
+pub async fn mark_attendance(State(st): State<Arc<AppState>>, headers: HeaderMap, mut mp: Multipart) -> ApiResult<Json<Marked>> {
+    let me = current_user(&st, &headers).await?;
     let mut staff_id = String::new();
+    let mut action = String::from("auto");
     let mut lat: Option<f64> = None;
     let mut lng: Option<f64> = None;
     let mut photo: Option<Vec<u8>> = None;
@@ -305,6 +351,7 @@ pub async fn mark_attendance(State(st): State<Arc<AppState>>, headers: HeaderMap
         let name = field.name().unwrap_or_default().to_string();
         match name.as_str() {
             "staff_id" => staff_id = field.text().await.map_err(|e| anyhow!("{e}"))?.trim().to_uppercase(),
+            "action" => action = field.text().await.map_err(|e| anyhow!("{e}"))?.trim().to_lowercase(),
             "lat" => lat = field.text().await.map_err(|e| anyhow!("{e}"))?.trim().parse().ok(),
             "lng" => lng = field.text().await.map_err(|e| anyhow!("{e}"))?.trim().parse().ok(),
             "photo" => photo = Some(field.bytes().await.map_err(|e| anyhow!("upload failed: {e}"))?.to_vec()),
@@ -314,13 +361,260 @@ pub async fn mark_attendance(State(st): State<Arc<AppState>>, headers: HeaderMap
     if staff_id.is_empty() {
         return Err(anyhow!("Scan the ID card QR code or enter the staff ID.").into());
     }
-    let lat = lat.ok_or_else(|| anyhow!("Location is required. Allow location access and try again."))?;
-    let lng = lng.ok_or_else(|| anyhow!("Location is required. Allow location access and try again."))?;
-    let photo = photo.ok_or_else(|| anyhow!("Take a photo of the ID card first."))?;
-    Ok(Json(model::mark_attendance(&st, &staff_id, &photo, lat, lng).await?))
+    // Staff may mark only their own attendance; admins may mark anyone (kiosk).
+    if !me.is_admin && me.staff.as_ref().map(|s| s.id.as_str()) != Some(staff_id.as_str()) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "You can only mark your own attendance."));
+    }
+    Ok(Json(attendance::toggle(&st, &staff_id, &action, &me.email, photo, lat, lng).await?))
 }
 
-/// Filters and period shared by the attendance and payment reports.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ScanBody {
+    /// The text read from the ID card's QR code (a /verify/<ID>?t=<code> link).
+    pub url: String,
+    pub lat: Option<f64>,
+    pub lng: Option<f64>,
+}
+
+/// Pulls the staff ID and check code out of a card link: /verify/AMDG-0001?t=CODE.
+fn card_link_parts(s: &str) -> Option<(String, String)> {
+    let rest = s.split("/verify/").nth(1)?;
+    let (id_part, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let id = id_part.trim().to_uppercase();
+    if id.len() < 6 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let code = query.split('&').find_map(|kv| kv.strip_prefix("t="))?.to_string();
+    Some((id, code))
+}
+
+/// Public check-in / check-out from the login page. No sign-in needed: the card's signed check code
+/// proves the card is genuine. The server decides login or logout from the open session.
+pub async fn card_scan(State(st): State<Arc<AppState>>, Json(b): Json<ScanBody>) -> ApiResult<Json<Marked>> {
+    let (id, code) = card_link_parts(&b.url)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "This is not an AMDG ID card QR code."))?;
+    let staff = model::verify_card(&st, &id, &code)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "This ID card could not be verified."))?;
+    Ok(Json(attendance::toggle(&st, &staff.id, "auto", "card scan", None, b.lat, b.lng).await?))
+}
+
+// ---------- staff: own day, week and history ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DayQuery {
+    pub date: String,
+    pub staff_id: String,
+}
+
+fn date_or_today(s: &str) -> ApiResult<String> {
+    if s.is_empty() {
+        Ok(attendance::today_ist())
+    } else {
+        Ok(attendance::parse_date(s)?.format("%Y-%m-%d").to_string())
+    }
+}
+
+pub async fn my_day(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<DayQuery>) -> ApiResult<Json<DayRow>> {
+    let who = person_for(&st, &headers, &q.staff_id).await?;
+    let date = date_or_today(&q.date)?;
+    let rows = attendance::day_report(&st, &date, Some(&who), &Filters::default()).await?;
+    rows.into_iter()
+        .next()
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Staff record not found."))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct WeekQuery {
+    pub start: String,
+    pub staff_id: String,
+}
+
+/// Monday of the week that contains `start` (default: this week).
+fn week_start_or_today(s: &str) -> ApiResult<NaiveDate> {
+    let d = if s.is_empty() { attendance::today_naive() } else { attendance::parse_date(s)? };
+    Ok(attendance::week_start(d))
+}
+
+pub async fn my_week(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<WeekQuery>) -> ApiResult<Json<WeekRow>> {
+    let who = person_for(&st, &headers, &q.staff_id).await?;
+    let start = week_start_or_today(&q.start)?;
+    let rows = attendance::week_report(&st, start, Some(&who), &Filters::default()).await?;
+    rows.into_iter()
+        .next()
+        .map(Json)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Staff record not found."))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct HistoryQuery {
+    pub from: String,
+    pub to: String,
+    pub staff_id: String,
+}
+
+/// Session history. Default range: the last 30 days.
+pub async fn my_history(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<HistoryQuery>) -> ApiResult<Json<Vec<SessionRow>>> {
+    let who = person_for(&st, &headers, &q.staff_id).await?;
+    let (from, to) = range_or_default(&q.from, &q.to)?;
+    Ok(Json(attendance::sessions_report(&st, &from, &to, Some(&who), &Filters::default()).await?))
+}
+
+fn range_or_default(from: &str, to: &str) -> ApiResult<(String, String)> {
+    let today = attendance::today_naive();
+    let to_d = if to.is_empty() { today } else { attendance::parse_date(to)? };
+    let from_d = if from.is_empty() { to_d - Duration::days(29) } else { attendance::parse_date(from)? };
+    if from_d > to_d {
+        return Err(anyhow!("The start date must be before the end date.").into());
+    }
+    Ok((from_d.format("%Y-%m-%d").to_string(), to_d.format("%Y-%m-%d").to_string()))
+}
+
+// ---------- admin: attendance dashboard ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct DailyQuery {
+    pub date: String,
+    pub position: String,
+    pub department: String,
+    pub status: String,
+    pub q: String,
+}
+
+pub async fn working(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Vec<SessionRow>>> {
+    require_admin(&st, &headers).await?;
+    Ok(Json(attendance::working_now(&st).await?))
+}
+
+pub async fn daily(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<DailyQuery>) -> ApiResult<Json<Vec<DayRow>>> {
+    require_admin(&st, &headers).await?;
+    let date = date_or_today(&q.date)?;
+    let f = filters(&q.position, &q.department, &q.status, &q.q);
+    Ok(Json(attendance::day_report(&st, &date, None, &f).await?))
+}
+
+pub async fn daily_csv(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<DailyQuery>) -> ApiResult<Response> {
+    require_admin(&st, &headers).await?;
+    let date = date_or_today(&q.date)?;
+    let f = filters(&q.position, &q.department, &q.status, &q.q);
+    let rows = attendance::day_report(&st, &date, None, &f).await?;
+    let mut out: Vec<Vec<String>> = vec![["Staff ID", "Name", "Department", "Position", "Date", "Status", "Working hours", "Break minutes", "Sessions", "First login (IST)", "Last logout (IST)", "Missing logouts"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()];
+    for r in rows {
+        out.push(vec![
+            r.staff_id,
+            r.name,
+            r.department,
+            r.position,
+            r.date,
+            r.status,
+            format!("{:.2}", r.completed_minutes as f64 / 60.0),
+            r.break_minutes.to_string(),
+            r.sessions.len().to_string(),
+            attendance::ist_stamp(&r.first_login),
+            attendance::ist_stamp(&r.last_logout),
+            r.incomplete.to_string(),
+        ]);
+    }
+    Ok(csv_response(model::to_csv(&out), &format!("attendance-daily-{date}.csv")))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct WeeklyQuery {
+    pub start: String,
+    pub position: String,
+    pub department: String,
+    pub status: String,
+    pub q: String,
+}
+
+pub async fn weekly(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<WeeklyQuery>) -> ApiResult<Json<Vec<WeekRow>>> {
+    require_admin(&st, &headers).await?;
+    let start = week_start_or_today(&q.start)?;
+    let f = filters(&q.position, &q.department, &q.status, &q.q);
+    Ok(Json(attendance::week_report(&st, start, None, &f).await?))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SessionsQuery {
+    pub from: String,
+    pub to: String,
+    pub staff_id: String,
+    pub position: String,
+    pub department: String,
+    pub status: String,
+    pub q: String,
+}
+
+pub async fn sessions(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<SessionsQuery>) -> ApiResult<Json<Vec<SessionRow>>> {
+    require_admin(&st, &headers).await?;
+    let (from, to) = range_or_default(&q.from, &q.to)?;
+    let f = filters(&q.position, &q.department, &q.status, &q.q);
+    let only = if q.staff_id.is_empty() { None } else { Some(q.staff_id.as_str()) };
+    Ok(Json(attendance::sessions_report(&st, &from, &to, only, &f).await?))
+}
+
+pub async fn sessions_csv(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<SessionsQuery>) -> ApiResult<Response> {
+    require_admin(&st, &headers).await?;
+    let (from, to) = range_or_default(&q.from, &q.to)?;
+    let f = filters(&q.position, &q.department, &q.status, &q.q);
+    let rows = attendance::sessions_report(&st, &from, &to, None, &f).await?;
+    let mut out: Vec<Vec<String>> = vec![["Staff ID", "Name", "Department", "Date", "Login (IST)", "Logout (IST)", "Minutes", "Open", "Incomplete"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()];
+    for r in rows {
+        out.push(vec![
+            r.staff_id,
+            r.name,
+            r.department,
+            r.date,
+            attendance::ist_stamp(&r.login_at),
+            attendance::ist_stamp(&r.logout_at),
+            r.minutes.map(|m| m.to_string()).unwrap_or_default(),
+            if r.open { "yes" } else { "no" }.to_string(),
+            if r.incomplete { "yes" } else { "no" }.to_string(),
+        ]);
+    }
+    Ok(csv_response(model::to_csv(&out), &format!("attendance-sessions-{from}-to-{to}.csv")))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct CorrectBody {
+    pub login_at: String,
+    pub logout_at: String,
+    pub reason: String,
+}
+
+/// Admin correction of one session. Requires a reason; the old values are kept in the audit log.
+pub async fn correct(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(b): Json<CorrectBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    attendance::correct(&st, id, &b.login_at, &b.logout_at, &b.reason, &me.email).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn session_audit(State(st): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<Json<Vec<AuditEntry>>> {
+    require_admin(&st, &headers).await?;
+    Ok(Json(attendance::audit_log(&st, id)?))
+}
+
+// ---------- monthly and yearly grid (reports page) ----------
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct ReportQuery {
@@ -335,12 +629,7 @@ pub struct ReportQuery {
 
 impl ReportQuery {
     fn filters(&self) -> Filters {
-        Filters {
-            position: self.position.clone(),
-            department: self.department.clone(),
-            status: self.status.clone(),
-            q: self.q.clone(),
-        }
+        filters(&self.position, &self.department, &self.status, &self.q)
     }
 }
 
@@ -353,7 +642,7 @@ pub async fn attendance_summary(
     if !(2000..=2100).contains(&q.year) {
         return Err(anyhow!("Enter a valid year.").into());
     }
-    Ok(Json(model::attendance_summary(&st, q.year, q.month, &q.filters()).await?))
+    Ok(Json(attendance::summary(&st, q.year, q.month, &q.filters()).await?))
 }
 
 pub async fn attendance_csv(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ReportQuery>) -> ApiResult<Response> {
@@ -361,7 +650,7 @@ pub async fn attendance_csv(State(st): State<Arc<AppState>>, headers: HeaderMap,
     if !(2000..=2100).contains(&q.year) {
         return Err(anyhow!("Enter a valid year.").into());
     }
-    let s = model::attendance_summary(&st, q.year, q.month, &q.filters()).await?;
+    let s = attendance::summary(&st, q.year, q.month, &q.filters()).await?;
     let monthly = s.kind == "month";
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut header: Vec<String> = ["ID", "Name", "Position", "Department", "Status"].iter().map(|s| s.to_string()).collect();

@@ -25,6 +25,25 @@ export function money(n: number): string {
   return n.toLocaleString("en-IN");
 }
 
+/** Minutes as "2h 05m". */
+export function hm(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return `${h}h ${pad2(m)}m`;
+}
+
+/** A UTC timestamp shown as the clock time in India (IST). */
+export function clockIst(iso: string): string {
+  return new Date(iso).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: "Asia/Kolkata" });
+}
+
+/** The date `days` days before today, in the browser's local time (YYYY-MM-DD). */
+export function daysAgoLocal(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() - days);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
 /** Reads the state passed by navigate(...) once, then clears it so it does not persist on reload. */
 export function useLocationState<T extends object>(): T {
   const location = useLocation();
@@ -36,6 +55,18 @@ export function useLocationState<T extends object>(): T {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key]);
   return initial;
+}
+
+/** Best-effort location. Resolves undefined if the browser denies it or takes too long. */
+export function currentPosition(): Promise<GeolocationCoordinates | undefined> {
+  return new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(undefined);
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve(p.coords),
+      () => resolve(undefined),
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 60_000 },
+    );
+  });
 }
 
 export function Shell({
