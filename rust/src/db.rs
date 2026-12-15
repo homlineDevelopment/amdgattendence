@@ -1,7 +1,8 @@
-//! SQLite database: staff, admins, stored files (photos, ID cards), attendance and payments.
-//! Staff can be deleted by an admin. IDs are never reused, even after a delete.
+//! SQLite database: staff, admins, stored files (photos, ID cards), attendance, payments, the audit log
+//! and login throttling. Deleting a staff record is a soft delete: nothing is erased.
+//! IDs are never reused.
 
-use crate::model::{Attendance, Payment, Staff};
+use crate::model::{AuditRow, Attendance, Payment, Staff};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -26,11 +27,30 @@ CREATE TABLE IF NOT EXISTS staff (
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL,
     dob            TEXT NOT NULL DEFAULT '',   -- YYYY-MM-DD; used for the automatic password
-    daily_rate     INTEGER NOT NULL DEFAULT 0  -- pay per day present (whole units)
+    daily_rate      INTEGER NOT NULL DEFAULT 0, -- pay per day present (whole units)
+    deleted_at      TEXT NOT NULL DEFAULT '',   -- '' = live record; a time = deleted (kept as a company record)
+    session_version INTEGER NOT NULL DEFAULT 0  -- bumped to sign out existing sessions
 );
 CREATE TABLE IF NOT EXISTS admins (
-    email          TEXT PRIMARY KEY COLLATE NOCASE,
-    password_hash  TEXT NOT NULL
+    email           TEXT PRIMARY KEY COLLATE NOCASE,
+    password_hash   TEXT NOT NULL,
+    session_version INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    at      TEXT NOT NULL,                  -- RFC 3339, UTC
+    actor   TEXT NOT NULL,                  -- email of the admin or staff member who made the change
+    action  TEXT NOT NULL,                  -- create | update | status | delete | restore | password | payment | payment_correction
+    target  TEXT NOT NULL,                  -- staff ID the change is about
+    reason  TEXT NOT NULL DEFAULT '',
+    before  TEXT NOT NULL DEFAULT '',       -- JSON snapshot before the change (never a password)
+    after   TEXT NOT NULL DEFAULT ''        -- JSON snapshot after the change
+);
+CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log (target, id);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    key           TEXT PRIMARY KEY,         -- email:<address>
+    failures      INTEGER NOT NULL,
+    locked_until  INTEGER NOT NULL DEFAULT 0 -- unix seconds; 0 = not locked
 );
 CREATE TABLE IF NOT EXISTS files (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,11 +110,12 @@ CREATE TABLE IF NOT EXISTS payments (
     note        TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_payments_staff ON payments (staff_id, period);
 ";
 
 const COLS: &str = "id, photo_id, name, address, mobile, email, join_date, position, role, \
                     department, exit_date, exit_reason, notes, status, card_id, created_at, updated_at, \
-                    password_hash, dob, daily_rate";
+                    password_hash, dob, daily_rate, deleted_at, session_version";
 
 /// Opens (creating if needed) the database file, makes sure the schema exists, and upgrades older files.
 pub fn open(path: &str) -> Result<Connection> {
@@ -108,6 +129,9 @@ pub fn open(path: &str) -> Result<Connection> {
     conn.execute_batch(SCHEMA)?;
     add_column_if_missing(&conn, "staff", "dob", "TEXT NOT NULL DEFAULT ''")?;
     add_column_if_missing(&conn, "staff", "daily_rate", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(&conn, "staff", "deleted_at", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(&conn, "staff", "session_version", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column_if_missing(&conn, "admins", "session_version", "INTEGER NOT NULL DEFAULT 0")?;
     crate::attendance::migrate(&conn)?;
     Ok(conn)
 }
@@ -147,7 +171,16 @@ fn from_row(r: &Row) -> rusqlite::Result<Staff> {
         password_hash: r.get(17)?,
         dob: r.get(18)?,
         daily_rate: r.get(19)?,
+        deleted_at: r.get(20)?,
+        session_version: r.get(21)?,
     })
+}
+
+/// The staff record for an email address (case-insensitive). Deleted records are included; callers decide.
+pub fn get_by_email(conn: &Connection, email: &str) -> Result<Option<Staff>> {
+    Ok(conn
+        .query_row(&format!("SELECT {COLS} FROM staff WHERE email = ?1 COLLATE NOCASE"), [email], from_row)
+        .optional()?)
 }
 
 pub fn all(conn: &Connection) -> Result<Vec<Staff>> {
@@ -168,12 +201,12 @@ pub fn update(conn: &Connection, s: &Staff) -> Result<()> {
         "UPDATE staff SET photo_id=?2, name=?3, address=?4, mobile=?5, email=?6, join_date=?7,
             position=?8, role=?9, department=?10, exit_date=?11, exit_reason=?12, notes=?13,
             status=?14, card_id=?15, created_at=?16, updated_at=?17, password_hash=?18, dob=?19,
-            daily_rate=?20
+            daily_rate=?20, deleted_at=?21, session_version=?22
          WHERE id=?1",
         params![
             s.id, s.photo_id, s.name, s.address, s.mobile, s.email, s.join_date, s.position, s.role,
             s.department, s.exit_date, s.exit_reason, s.notes, s.status, s.card_id, s.created_at, s.updated_at,
-            s.password_hash, s.dob, s.daily_rate
+            s.password_hash, s.dob, s.daily_rate, s.deleted_at, s.session_version
         ],
     )?;
     Ok(())
@@ -201,26 +234,15 @@ pub fn insert_new(conn: &mut Connection, mut s: Staff) -> Result<String> {
     )?;
     s.id = format!("AMDG-{next:04}");
     tx.execute(
-        &format!("INSERT INTO staff ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"),
+        &format!("INSERT INTO staff ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)"),
         params![
             s.id, s.photo_id, s.name, s.address, s.mobile, s.email, s.join_date, s.position, s.role,
             s.department, s.exit_date, s.exit_reason, s.notes, s.status, s.card_id, s.created_at, s.updated_at,
-            s.password_hash, s.dob, s.daily_rate
+            s.password_hash, s.dob, s.daily_rate, s.deleted_at, s.session_version
         ],
     )?;
     tx.commit()?;
     Ok(s.id)
-}
-
-/// Removes a staff row and their attendance and payments. The caller deletes their files first.
-pub fn delete_staff(conn: &mut Connection, id: &str) -> Result<()> {
-    let tx = conn.transaction()?;
-    tx.execute("DELETE FROM attendance WHERE staff_id = ?1", [id])?;
-    tx.execute("DELETE FROM attendance_sessions WHERE staff_id = ?1", [id])?;
-    tx.execute("DELETE FROM payments WHERE staff_id = ?1", [id])?;
-    tx.execute("DELETE FROM staff WHERE id = ?1", [id])?;
-    tx.commit()?;
-    Ok(())
 }
 
 // ---------- admin accounts ----------
@@ -230,6 +252,80 @@ pub fn admin_hash(conn: &Connection, email: &str) -> Result<Option<String>> {
     Ok(conn
         .query_row("SELECT password_hash FROM admins WHERE email = ?1", [email], |r| r.get(0))
         .optional()?)
+}
+
+/// The session version of an admin account, if the email belongs to an admin.
+pub fn admin_version(conn: &Connection, email: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row("SELECT session_version FROM admins WHERE email = ?1", [email], |r| r.get(0))
+        .optional()?)
+}
+
+// ---------- login throttling ----------
+
+/// Unix time (seconds) until which sign-in for this key is locked. 0 when not locked.
+pub fn login_locked_until(conn: &Connection, key: &str) -> Result<i64> {
+    Ok(conn
+        .query_row("SELECT locked_until FROM login_attempts WHERE key = ?1", [key], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Counts a failed sign-in. After `max` failures the key is locked until `now + lock_secs`.
+pub fn login_failed(conn: &Connection, key: &str, now: i64, max: i64, lock_secs: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO login_attempts (key, failures, locked_until) VALUES (?1, 1, 0)
+         ON CONFLICT(key) DO UPDATE SET
+            locked_until = CASE WHEN login_attempts.failures + 1 >= ?2 THEN ?3 ELSE login_attempts.locked_until END,
+            failures     = CASE WHEN login_attempts.failures + 1 >= ?2 THEN 0 ELSE login_attempts.failures + 1 END",
+        params![key, max, now + lock_secs],
+    )?;
+    Ok(())
+}
+
+/// Forgets failed sign-ins for this key after a successful sign-in.
+pub fn login_clear(conn: &Connection, key: &str) -> Result<()> {
+    conn.execute("DELETE FROM login_attempts WHERE key = ?1", [key])?;
+    Ok(())
+}
+
+// ---------- audit log ----------
+
+/// Appends one entry to the audit log. `before` and `after` are JSON text and must never hold a password.
+pub fn audit_put(
+    conn: &Connection,
+    actor: &str,
+    action: &str,
+    target: &str,
+    reason: &str,
+    before: &str,
+    after: &str,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO audit_log (at, actor, action, target, reason, before, after) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![chrono::Utc::now().to_rfc3339(), actor, action, target, reason, before, after],
+    )?;
+    Ok(())
+}
+
+/// Every audit entry about one staff member, oldest first.
+pub fn audit_list(conn: &Connection, target: &str) -> Result<Vec<AuditRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT at, actor, action, reason, before, after FROM audit_log WHERE target = ?1 ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map([target], |r| {
+            Ok(AuditRow {
+                at: r.get(0)?,
+                actor: r.get(1)?,
+                action: r.get(2)?,
+                reason: r.get(3)?,
+                before: r.get(4)?,
+                after: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 /// Creates or replaces an admin account.
@@ -361,4 +457,24 @@ pub fn payments_for_staff(conn: &Connection, staff_id: &str) -> Result<Vec<Payme
     )?;
     let rows = stmt.query_map([staff_id], pay_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+/// One payment by its ID.
+pub fn payment_get(conn: &Connection, id: i64) -> Result<Option<Payment>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, staff_id, period, amount, paid_on, note, created_at FROM payments WHERE id = ?1",
+            [id],
+            pay_from_row,
+        )
+        .optional()?)
+}
+
+/// Corrects the amount, payment date and note of one payment. The period and staff member stay the same.
+pub fn payment_update(conn: &Connection, id: i64, amount: i64, paid_on: &str, note: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE payments SET amount = ?2, paid_on = ?3, note = ?4 WHERE id = ?1",
+        params![id, amount, paid_on, note],
+    )?;
+    Ok(())
 }

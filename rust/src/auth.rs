@@ -21,14 +21,16 @@ fn sign(secret: &[u8], payload: &str) -> Vec<u8> {
     mac.finalize().into_bytes().to_vec()
 }
 
-pub fn create(secret: &[u8], email: &str) -> String {
-    let payload = format!("{}|{}", email, now_secs() + LIFETIME_SECS);
+/// A signed cookie for `email`. `version` is the account's session version at sign-in: when the
+/// account's version changes (disable, delete, password change), old cookies stop working.
+pub fn create(secret: &[u8], email: &str, version: i64) -> String {
+    let payload = format!("{}|{}|{}", email, now_secs() + LIFETIME_SECS, version);
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&payload);
     format!("{}.{}", encoded, hex::encode(sign(secret, &payload)))
 }
 
-/// Returns the signed-in email if the token is valid and not expired.
-pub fn verify(secret: &[u8], token: &str) -> Option<String> {
+/// Returns (email, session version) if the token is valid and not expired.
+pub fn verify(secret: &[u8], token: &str) -> Option<(String, i64)> {
     let (encoded, sig_hex) = token.split_once('.')?;
     let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded).ok()?;
     let payload = String::from_utf8(payload_bytes).ok()?;
@@ -38,11 +40,15 @@ pub fn verify(secret: &[u8], token: &str) -> Option<String> {
     mac.update(payload.as_bytes());
     mac.verify_slice(&sig).ok()?; // constant-time comparison
 
-    let (email, exp) = payload.rsplit_once('|')?;
-    if exp.parse::<u64>().ok()? < now_secs() {
+    // payload = email|expiry|version. Split from the right, so the email is whatever is left.
+    let mut parts = payload.rsplitn(3, '|');
+    let version = parts.next()?.parse::<i64>().ok()?;
+    let exp = parts.next()?.parse::<u64>().ok()?;
+    let email = parts.next()?;
+    if exp < now_secs() {
         return None;
     }
-    Some(email.to_string())
+    Some((email.to_string(), version))
 }
 
 /// Short check code for the QR link on an ID card. It is derived from the secret, so the

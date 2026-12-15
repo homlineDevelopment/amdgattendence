@@ -9,7 +9,7 @@
 |---|---|
 | `rust/src/main.rs` | Config, admin account, routes, serves the React build |
 | `rust/src/api.rs` | JSON endpoints (sign-in, staff, photos, ID cards, attendance, payments, reports) |
-| `rust/src/model.rs` | Business rules: IDs, automatic password, attendance, payments, summaries, CSV |
+| `rust/src/model.rs` | Business rules: IDs, passwords, sign-in lockout, soft delete, payments, audit log, CSV |
 | `rust/src/db.rs` | SQLite schema and queries |
 | `rust/src/card.rs` | ID card PDF (54 × 85.6 mm) with photo and QR code |
 | `rust/src/auth.rs` | Signed session cookies and ID-card check codes |
@@ -17,8 +17,8 @@
 
 ## Features
 
-- **Staff (admin):** add, edit, search, filter; photo upload; disable, reactivate, record exit; **delete permanently** (type the ID to confirm).
-- **Automatic password:** when a new staff member is saved without a password, the password is the last 4 digits of the mobile number followed by the date of birth as DDMMYYYY (e.g. `321015031990`). It is shown once after saving. "Reset password to automatic" on the detail page applies it to existing records.
+- **Staff (admin):** add, edit, search, filter; photo upload; disable, reactivate, record exit; **delete record** (a soft delete: nothing is erased, sign-in is blocked, and "Deleted records" can restore it); per-person history; correct payments with a reason.
+- **Passwords:** a new account without a password gets a random one, shown once after saving. "Reset password" gives a new random one and signs the person out everywhere. Staff change their own password under "My profile". After 5 failed sign-ins the email is locked for 15 minutes.
 - **ID card:** photo and a QR code. The QR code opens `PUBLIC_URL/verify/<ID>?t=<code>`, which shows the person's name, position and status. The code stops anyone guessing other IDs.
 - **Take attendance (admin):** photograph the ID card with the phone camera. The QR code gives the staff ID. The current location is recorded with the photo. The first scan of the day is the check-in, and the second is the check-out.
 - **Attendance reports (admin):** monthly (day by day, ✓ = present) or yearly (days present per month) for all staff, filtered by position, status, department and search. Export to CSV (opens in Excel).
@@ -42,7 +42,8 @@ Back up the database by copying the `.db` file (stop the server first, or use SQ
 ## Notes and limits
 
 - Attendance can only be taken by an admin. The attendance photo and the location are stored as evidence.
-- The automatic password is built from data that can be guessed (mobile digits and birth date). Staff should change it, or you can set a stronger password for sensitive accounts.
-- Deleting a staff member removes their attendance and payment rows, but not the attendance photos already stored.
+- Passwords created before this change were built from the mobile number and birth date. Reset each of those accounts once (Reset password on the detail page) so the old password stops working.
+- Deleting a staff member keeps everything (record, attendance, payments, photos, history). Nothing is purged.
+- The sign-in lockout is per email. It does not limit attempts from many emails at once. Per-IP limits need the client address from a trusted proxy, which is not set up yet.
 - The PDF uses built-in Helvetica, so names in non-Latin scripts will not render.
 - Attendance dates use the server's local time zone. Set `TZ` on the host if it differs from the office.

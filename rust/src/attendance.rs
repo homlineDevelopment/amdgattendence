@@ -305,6 +305,9 @@ pub async fn toggle(
         bail!("Action must be login or logout.");
     }
     let s = model::find(st, staff_id).await?;
+    if !s.deleted_at.is_empty() {
+        bail!("{} is deleted, so attendance cannot be recorded.", s.id);
+    }
     if s.status != "Active" {
         bail!("{} is not active, so attendance cannot be recorded.", s.id);
     }

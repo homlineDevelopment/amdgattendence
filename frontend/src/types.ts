@@ -20,6 +20,8 @@ export interface Staff {
   created_at: string;
   updated_at: string;
   daily_rate: number;
+  /** "" for a live record; otherwise when it was deleted (kept as a company record). */
+  deleted_at: string;
 }
 
 export interface Me {
@@ -125,6 +127,16 @@ export interface SessionRow {
   minutes: number | null;
   open: boolean;
   incomplete: boolean;
+}
+
+/** One entry of a staff member's history (audit log). */
+export interface AuditRow {
+  at: string;
+  actor: string;
+  action: string;
+  reason: string;
+  before: string;
+  after: string;
 }
 
 export interface Payment {

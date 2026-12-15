@@ -1,10 +1,32 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { errorText, Flash, InfoTable, money, PhotoOf, useLocationState, type Notice } from "../ui";
-import type { Payment, Staff } from "../types";
+import type { AuditRow, Payment, Staff } from "../types";
 
-type ActionResult = { card_error?: string | null } | undefined;
+type ActionResult = { card_error?: string | null; ok?: boolean } | undefined;
+
+interface Correction {
+  amount: string;
+  paid_on: string;
+  note: string;
+  reason: string;
+}
+
+const ACTION_LABELS: Record<string, string> = {
+  create: "Record created",
+  update: "Details changed",
+  status: "Status changed",
+  delete: "Record deleted",
+  restore: "Record restored",
+  password: "Password changed",
+  payment: "Payment recorded",
+  payment_correction: "Payment corrected",
+};
+
+function when(iso: string): string {
+  return new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
+}
 
 export function StaffDetailPage() {
   const { id = "" } = useParams();
@@ -12,18 +34,22 @@ export function StaffDetailPage() {
   const init = useLocationState<{ notice?: Notice; password?: string | null }>();
   const [staff, setStaff] = useState<Staff | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [history, setHistory] = useState<AuditRow[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(init.notice ?? null);
   const [shownPassword, setShownPassword] = useState<string | null>(init.password ?? null);
   const [exitDate, setExitDate] = useState("");
   const [exitReason, setExitReason] = useState("");
-  const [confirmId, setConfirmId] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState("");
+  const [editing, setEditing] = useState<number | null>(null);
+  const [correction, setCorrection] = useState<Correction>({ amount: "", paid_on: "", note: "", reason: "" });
   const [busy, setBusy] = useState(false);
 
   const reload = useCallback(async () => {
-    const [s, p] = await Promise.all([api.getStaff(id), api.paymentsForStaff(id)]);
+    const [s, p, h] = await Promise.all([api.getStaff(id), api.paymentsForStaff(id), api.staffHistory(id)]);
     setStaff(s);
     setPayments(p);
+    setHistory(h);
   }, [id]);
 
   useEffect(() => {
@@ -64,11 +90,34 @@ export function StaffDetailPage() {
     await act(() => api.setStatus(id, { status: "Exited", exit_date: exitDate, reason: exitReason }), "Status updated: Exited.");
   }
 
+  function startCorrection(p: Payment) {
+    setEditing(p.id);
+    setCorrection({ amount: String(p.amount), paid_on: p.paid_on, note: p.note, reason: "" });
+  }
+
+  async function saveCorrection(e: FormEvent, p: Payment) {
+    e.preventDefault();
+    await act(
+      () =>
+        api.correctPayment(p.id, {
+          amount: Number(correction.amount),
+          paid_on: correction.paid_on,
+          note: correction.note,
+          reason: correction.reason,
+        }),
+      "Payment corrected.",
+    );
+    setEditing(null);
+  }
+
+  /** "Delete record" is a soft delete: the record and its history are kept, and sign-in is blocked. */
   async function remove() {
     setBusy(true);
     try {
       await api.deleteStaff(id);
-      navigate("/", { state: { notice: { ok: true, msg: `Deleted ${id}.` } } });
+      navigate("/", {
+        state: { notice: { ok: true, msg: `Deleted ${id}. The record is kept and can be restored from the Deleted filter.` } },
+      });
     } catch (e) {
       setNotice({ ok: false, msg: errorText(e) });
       setBusy(false);
@@ -78,6 +127,7 @@ export function StaffDetailPage() {
   if (loadError) return <Flash notice={{ ok: false, msg: loadError }} />;
   if (!staff) return <p className="center muted">Loading…</p>;
 
+  const deleted = staff.deleted_at !== "";
   const setStatus = (status: string) => () =>
     act(() => api.setStatus(id, { status, exit_date: "", reason: "" }), `Status updated: ${status}.`);
 
@@ -88,12 +138,18 @@ export function StaffDetailPage() {
         <div className="card password-box">
           <strong>Sign-in password:</strong> <code>{shownPassword}</code>
           <p className="muted">
-            Give this to {staff.name} and keep it safe. It is shown only now. Automatic password = last 4 digits of
-            the mobile number, then date of birth as DDMMYYYY.
+            Give this to {staff.name} and keep it safe. It is shown only now. The person can change it after signing in.
           </p>
           <button className="secondary" onClick={() => setShownPassword(null)}>
             Hide
           </button>
+        </div>
+      )}
+
+      {deleted && (
+        <div className="msg err">
+          This record was deleted on {when(staff.deleted_at)}. The person cannot sign in. The record and its history are
+          kept as company records. Use Restore to bring it back.
         </div>
       )}
 
@@ -109,12 +165,12 @@ export function StaffDetailPage() {
                 Replace photo (JPG or PNG)
                 <input type="file" name="photo" accept="image/jpeg,image/png" />
               </label>
-              <button disabled={busy}>Upload photo</button>
+              <button disabled={busy || deleted}>Upload photo</button>
             </form>
           </div>
           <div>
             <h3>
-              {staff.name} <span className={`badge badge-${staff.status}`}>{staff.status}</span>
+              {staff.name} <span className={`badge badge-${staff.status}`}>{deleted ? "Deleted" : staff.status}</span>
             </h3>
             <InfoTable staff={staff} />
           </div>
@@ -126,7 +182,7 @@ export function StaffDetailPage() {
             Edit details
           </Link>
           <button
-            disabled={busy || staff.status !== "Active"}
+            disabled={busy || deleted || staff.status !== "Active"}
             onClick={() => act(() => api.regenerateCard(id), "ID card regenerated.")}
           >
             Regenerate ID card
@@ -138,17 +194,14 @@ export function StaffDetailPage() {
           )}
           <button
             className="secondary"
-            disabled={busy}
+            disabled={busy || deleted}
             onClick={async () => {
-              if (!staff.dob || !staff.mobile) {
-                setNotice({ ok: false, msg: "Add the mobile number and date of birth first." });
-                return;
-              }
               setBusy(true);
               try {
                 const r = await api.resetPassword(id);
                 setShownPassword(r.password);
-                setNotice({ ok: true, msg: "Password reset to the automatic password." });
+                setNotice({ ok: true, msg: "Password reset. The person's other sessions have been signed out." });
+                await reload();
               } catch (e) {
                 setNotice({ ok: false, msg: errorText(e) });
               } finally {
@@ -156,38 +209,42 @@ export function StaffDetailPage() {
               }
             }}
           >
-            Reset password to automatic
+            Reset password
           </button>
         </div>
 
-        <h4>Access</h4>
-        <div className="row">
-          {staff.status === "Active" ? (
-            <button className="danger" disabled={busy} onClick={setStatus("Disabled")}>
-              Disable access
-            </button>
-          ) : (
-            <button disabled={busy} onClick={setStatus("Active")}>
-              Reactivate
-            </button>
-          )}
-        </div>
-        {staff.status !== "Exited" && (
-          <form className="grid" style={{ marginTop: 12 }} onSubmit={recordExit}>
-            <label>
-              Exit date
-              <input type="date" required value={exitDate} onChange={(e) => setExitDate(e.target.value)} />
-            </label>
-            <label>
-              Reason for exit (optional)
-              <input value={exitReason} onChange={(e) => setExitReason(e.target.value)} />
-            </label>
-            <div>
-              <button className="danger" disabled={busy}>
-                Record exit
-              </button>
+        {!deleted && (
+          <>
+            <h4>Access</h4>
+            <div className="row">
+              {staff.status === "Active" ? (
+                <button className="danger" disabled={busy} onClick={setStatus("Disabled")}>
+                  Disable access
+                </button>
+              ) : (
+                <button disabled={busy} onClick={setStatus("Active")}>
+                  Reactivate
+                </button>
+              )}
             </div>
-          </form>
+            {staff.status !== "Exited" && (
+              <form className="grid" style={{ marginTop: 12 }} onSubmit={recordExit}>
+                <label>
+                  Exit date
+                  <input type="date" required value={exitDate} onChange={(e) => setExitDate(e.target.value)} />
+                </label>
+                <label>
+                  Reason for exit (optional)
+                  <input value={exitReason} onChange={(e) => setExitReason(e.target.value)} />
+                </label>
+                <div>
+                  <button className="danger" disabled={busy}>
+                    Record exit
+                  </button>
+                </div>
+              </form>
+            )}
+          </>
         )}
       </div>
 
@@ -203,37 +260,133 @@ export function StaffDetailPage() {
                 <th>Paid on</th>
                 <th className="num">Amount</th>
                 <th>Note</th>
+                <th />
               </tr>
             </thead>
             <tbody>
               {payments.map((p) => (
-                <tr key={p.id}>
-                  <td>{p.period}</td>
-                  <td>{p.paid_on}</td>
-                  <td className="num">{money(p.amount)}</td>
-                  <td>{p.note || "—"}</td>
+                <Fragment key={p.id}>
+                  <tr>
+                    <td>{p.period}</td>
+                    <td>{p.paid_on}</td>
+                    <td className="num">{money(p.amount)}</td>
+                    <td>{p.note || "—"}</td>
+                    <td>
+                      <button className="secondary" disabled={busy} onClick={() => startCorrection(p)}>
+                        Correct
+                      </button>
+                    </td>
+                  </tr>
+                  {editing === p.id && (
+                    <tr>
+                      <td colSpan={5}>
+                        <form className="grid" onSubmit={(e) => void saveCorrection(e, p)}>
+                          <label>
+                            Amount
+                            <input
+                              type="number"
+                              min={1}
+                              required
+                              value={correction.amount}
+                              onChange={(e) => setCorrection({ ...correction, amount: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            Paid on
+                            <input
+                              type="date"
+                              required
+                              value={correction.paid_on}
+                              onChange={(e) => setCorrection({ ...correction, paid_on: e.target.value })}
+                            />
+                          </label>
+                          <label>
+                            Note
+                            <input value={correction.note} onChange={(e) => setCorrection({ ...correction, note: e.target.value })} />
+                          </label>
+                          <label>
+                            Reason for the correction (required)
+                            <input
+                              required
+                              value={correction.reason}
+                              onChange={(e) => setCorrection({ ...correction, reason: e.target.value })}
+                            />
+                          </label>
+                          <div className="row">
+                            <button disabled={busy}>Save correction</button>
+                            <button type="button" className="secondary" onClick={() => setEditing(null)}>
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="muted">Record new payments on the Payments page. Corrections keep the old values in the history below.</p>
+      </div>
+
+      <div className="card table-wrap">
+        <h4>History</h4>
+        {history.length === 0 ? (
+          <p className="muted">No changes recorded yet.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>When (IST)</th>
+                <th>Who</th>
+                <th>Change</th>
+                <th>Reason</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.map((h, i) => (
+                <tr key={i}>
+                  <td>{when(h.at)}</td>
+                  <td>{h.actor}</td>
+                  <td>{ACTION_LABELS[h.action] ?? h.action}</td>
+                  <td>{h.reason || "—"}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-        <p className="muted">Record new payments on the Payments page.</p>
       </div>
 
-      <div className="card">
-        <h4>Delete record</h4>
-        <p className="muted">
-          Permanently deletes this record, its photo, ID card, attendance and payments. This cannot be undone. To only
-          block sign-in, use "Disable access" instead.
-        </p>
-        <label>
-          Type <strong>{staff.id}</strong> to confirm
-          <input value={confirmId} onChange={(e) => setConfirmId(e.target.value)} />
-        </label>
-        <button className="danger" disabled={busy || confirmId.trim() !== staff.id} onClick={() => void remove()}>
-          Delete permanently
-        </button>
-      </div>
+      {!deleted && (
+        <div className="card">
+          <h4>Delete record</h4>
+          <p className="muted">
+            The record, its attendance, payments, photo, ID card and history are kept as company records. The person can
+            no longer sign in. An admin can restore the record later from the Deleted filter.
+          </p>
+          <label>
+            Type <strong>{staff.id}</strong> to confirm
+            <input value={confirmDelete} onChange={(e) => setConfirmDelete(e.target.value)} />
+          </label>
+          <button className="danger" disabled={busy || confirmDelete.trim() !== staff.id} onClick={() => void remove()}>
+            Delete record
+          </button>
+        </div>
+      )}
+
+      {deleted && (
+        <div className="card">
+          <h4>Restore record</h4>
+          <p className="muted">Brings the record back. The person can sign in again if their status is Active.</p>
+          <button
+            disabled={busy}
+            onClick={() => act(() => api.restoreStaff(id), "Record restored.")}
+          >
+            Restore record
+          </button>
+        </div>
+      )}
     </>
   );
 }

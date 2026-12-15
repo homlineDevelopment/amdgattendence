@@ -1,4 +1,5 @@
 import type {
+  AuditRow,
   DayRow,
   Marked,
   Me,
@@ -71,8 +72,14 @@ export const api = {
   updateStaff: (id: string, f: StaffInput) => request<SaveResult>("PUT", `/api/staff/${enc(id)}`, f),
   setStatus: (id: string, body: { status: string; exit_date: string; reason: string }) =>
     request<{ status: string; card_error: string | null }>("POST", `/api/staff/${enc(id)}/status`, body),
+  /** "Delete record" keeps the record; it only blocks sign-in. */
   deleteStaff: (id: string) => request<void>("DELETE", `/api/staff/${enc(id)}`),
+  restoreStaff: (id: string) => request<{ card_error: string | null }>("POST", `/api/staff/${enc(id)}/restore`),
+  staffHistory: (id: string) => request<AuditRow[]>("GET", `/api/staff/${enc(id)}/history`),
   resetPassword: (id: string) => request<{ password: string }>("POST", `/api/staff/${enc(id)}/password/auto`),
+  /** Staff change their own password. The server sends a fresh cookie for this browser. */
+  changeMyPassword: (current: string, next: string) =>
+    request<{ ok: boolean }>("POST", "/api/me/password", { current, new: next }),
   regenerateCard: (id: string) => request<{ card_error: string | null }>("POST", `/api/staff/${enc(id)}/card`),
   uploadPhoto: (id: string, file: File) => {
     const form = new FormData();
@@ -105,4 +112,9 @@ export const api = {
   recordPayment: (body: { staff_id: string; period: string; amount: number; paid_on: string; note: string }) =>
     request<{ ok: boolean }>("POST", "/api/payments", body),
   paymentsForStaff: (id: string) => request<Payment[]>("GET", `/api/payments/staff/${enc(id)}`),
+  /** Corrects a recorded payment. A reason is required; the old values stay in the history. */
+  correctPayment: (
+    id: number,
+    body: { amount: number; paid_on: string; note: string; reason: string },
+  ) => request<{ ok: boolean }>("PUT", `/api/payments/item/${id}`, body),
 };

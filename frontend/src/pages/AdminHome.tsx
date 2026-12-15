@@ -11,6 +11,7 @@ const FILTERS: [string, string][] = [
   ["Active", "Active"],
   ["Disabled", "Disabled"],
   ["Exited", "Exited"],
+  ["Deleted", "Deleted records"],
 ];
 
 export function AdminHome() {

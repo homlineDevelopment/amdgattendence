@@ -52,20 +52,39 @@ pub struct Me {
 
 async fn current_user(st: &AppState, headers: &HeaderMap) -> ApiResult<Me> {
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let email = auth::cookie_value(cookie)
+    let (email, cookie_version) = auth::cookie_value(cookie)
         .and_then(|t| auth::verify(&st.cfg.session_secret, t))
-        .map(|e| e.to_lowercase())
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Not signed in."))?;
-    let is_admin = model::is_admin(st, &email).await?;
-    let staff = model::all(st).await?.into_iter().find(|s| s.email.to_lowercase() == email);
-    let active = staff.as_ref().map(|s| s.status == "Active").unwrap_or(false);
-    if !is_admin && !active {
+    let account = model::account(st, &email).await?.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Your account is not active. Please contact the administrator.",
+        )
+    })?;
+    // The account changed since sign-in (password changed, disabled or deleted): the cookie no longer counts.
+    if account.version != cookie_version {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "Your session has ended. Please sign in again."));
+    }
+    let active = account.staff.as_ref().map(|s| s.status == "Active").unwrap_or(false);
+    if !account.is_admin && !active {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "Your account is not active. Please contact the administrator.",
         ));
     }
-    Ok(Me { email, is_admin, staff })
+    Ok(Me { email: email.to_lowercase(), is_admin: account.is_admin, staff: account.staff })
+}
+
+/// Sets the signed-in cookie for this browser. `version` is the account's current session version.
+fn signed_in(st: &AppState, email: &str, version: i64) -> ApiResult<Response> {
+    let token = auth::create(&st.cfg.session_secret, email, version);
+    let cookie = format!("{}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=28800", auth::COOKIE);
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie).map_err(|e| anyhow!("cookie: {e}"))?,
+    );
+    Ok(resp)
 }
 
 async fn require_admin(st: &AppState, headers: &HeaderMap) -> ApiResult<Me> {
@@ -128,20 +147,40 @@ pub struct LoginBody {
 }
 
 pub async fn login(State(st): State<Arc<AppState>>, Json(b): Json<LoginBody>) -> ApiResult<Response> {
+    // Too many failed attempts returns its own message from check_login (HTTP 400).
     if !model::check_login(&st, &b.email, &b.password).await? {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "Wrong email or password, or the account is not active.",
         ));
     }
-    let token = auth::create(&st.cfg.session_secret, &b.email.trim().to_lowercase());
-    let cookie = format!("{}={token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=28800", auth::COOKIE);
-    let mut resp = Json(json!({ "ok": true })).into_response();
-    resp.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&cookie).map_err(|e| anyhow!("cookie: {e}"))?,
-    );
-    Ok(resp)
+    let email = b.email.trim().to_lowercase();
+    let account = model::account(&st, &email)
+        .await?
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "Wrong email or password, or the account is not active."))?;
+    signed_in(&st, &email, account.version)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct ChangePasswordBody {
+    pub current: String,
+    pub new: String,
+}
+
+/// A staff member changes their own password. Their other sessions stop working; this browser gets a fresh cookie.
+pub async fn change_password(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(b): Json<ChangePasswordBody>,
+) -> ApiResult<Response> {
+    let me = current_user(&st, &headers).await?;
+    let staff = me
+        .staff
+        .clone()
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "No staff record is linked to this account."))?;
+    let version = model::change_own_password(&st, &staff.id, &b.current, &b.new, &me.email).await?;
+    signed_in(&st, &me.email, version)
 }
 
 pub async fn logout() -> Response {
@@ -180,8 +219,8 @@ pub async fn create_staff(
     headers: HeaderMap,
     Json(f): Json<StaffForm>,
 ) -> ApiResult<Json<model::Saved>> {
-    require_admin(&st, &headers).await?;
-    Ok(Json(model::save(&st, f).await?))
+    let me = require_admin(&st, &headers).await?;
+    Ok(Json(model::save(&st, f, &me.email).await?))
 }
 
 pub async fn detail(
@@ -202,19 +241,31 @@ pub async fn update_staff(
     Path(id): Path<String>,
     Json(mut f): Json<StaffForm>,
 ) -> ApiResult<Json<model::Saved>> {
-    require_admin(&st, &headers).await?;
+    let me = require_admin(&st, &headers).await?;
     f.id = id; // the URL decides which record is changed
-    Ok(Json(model::save(&st, f).await?))
+    Ok(Json(model::save(&st, f, &me.email).await?))
 }
 
+/// "Delete record": a soft delete. The record and its history are kept; the person can no longer sign in.
 pub async fn delete_staff(
     State(st): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    require_admin(&st, &headers).await?;
-    model::delete(&st, &id).await?;
+    let me = require_admin(&st, &headers).await?;
+    model::delete(&st, &id, &me.email).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Brings a deleted record back.
+pub async fn restore_staff(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    let card_error = model::restore(&st, &id, &me.email).await?;
+    Ok(Json(json!({ "card_error": card_error })))
 }
 
 pub async fn set_status(
@@ -223,9 +274,9 @@ pub async fn set_status(
     Path(id): Path<String>,
     Json(f): Json<StatusForm>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_admin(&st, &headers).await?;
+    let me = require_admin(&st, &headers).await?;
     let status = f.status.clone();
-    let card_error = model::set_status(&st, &id, f).await?;
+    let card_error = model::set_status(&st, &id, f, &me.email).await?;
     Ok(Json(json!({ "status": status, "card_error": card_error })))
 }
 
@@ -234,9 +285,19 @@ pub async fn reset_password(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_admin(&st, &headers).await?;
-    let password = model::reset_auto_password(&st, &id).await?;
+    let me = require_admin(&st, &headers).await?;
+    let password = model::reset_password(&st, &id, &me.email).await?;
     Ok(Json(json!({ "password": password })))
+}
+
+/// The audit history of one staff member (admins only).
+pub async fn staff_history(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<model::AuditRow>>> {
+    require_admin(&st, &headers).await?;
+    Ok(Json(model::audit_for(&st, &id).await?))
 }
 
 pub async fn photo_get(State(st): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Response> {
@@ -718,8 +779,29 @@ pub struct PaymentForm {
 }
 
 pub async fn record_payment(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(f): Json<PaymentForm>) -> ApiResult<Json<serde_json::Value>> {
-    require_admin(&st, &headers).await?;
-    model::record_payment(&st, &f.staff_id, &f.period, f.amount, &f.paid_on, &f.note).await?;
+    let me = require_admin(&st, &headers).await?;
+    model::record_payment(&st, &f.staff_id, &f.period, f.amount, &f.paid_on, &f.note, &me.email).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct PaymentCorrection {
+    pub amount: i64,
+    pub paid_on: String,
+    pub note: String,
+    pub reason: String,
+}
+
+/// Corrects a recorded payment (admins only). The reason is required; the old and new values are kept in the audit log.
+pub async fn correct_payment(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(b): Json<PaymentCorrection>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    model::correct_payment(&st, id, b.amount, &b.paid_on, &b.note, &b.reason, &me.email).await?;
     Ok(Json(json!({ "ok": true })))
 }
 

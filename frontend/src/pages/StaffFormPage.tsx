@@ -137,15 +137,14 @@ export function StaffFormPage() {
               minLength={8}
               value={form.password}
               onChange={text("password")}
-              placeholder={isNew ? "Blank = automatic" : "Blank = keep current"}
+              placeholder={isNew ? "Blank = random password" : "Blank = keep current"}
             />
           </label>
         </div>
         {isNew && (
           <p className="hint">
-            Automatic password (when left blank): last 4 digits of the mobile number, then the date of birth as
-            DDMMYYYY. Example: mobile ending 3210, born 15 Mar 1990 gives <code>321015031990</code>. The
-            password is shown once after saving.
+            If the password is left blank, a random password is created. It is shown once after saving, so write it
+            down or give it to the person straight away.
           </p>
         )}
         <label>

@@ -1,9 +1,63 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
-import { clockIst, currentPosition, daysAgoLocal, errorText, Flash, hm, InfoTable, money, PhotoOf, todayLocal } from "../ui";
+import { clockIst, currentPosition, daysAgoLocal, errorText, Flash, hm, InfoTable, money, PhotoOf, todayLocal, type Notice } from "../ui";
 import type { DayRow, Payment, SessionRow, Staff } from "../types";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Lets a staff member change their own password. Their other devices are signed out. */
+function ChangePassword() {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [again, setAgain] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (next !== again) {
+      setNotice({ ok: false, msg: "The new passwords do not match." });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await api.changeMyPassword(current, next);
+      setCurrent("");
+      setNext("");
+      setAgain("");
+      setNotice({ ok: true, msg: "Password changed. You are still signed in on this device; other devices were signed out." });
+    } catch (err) {
+      setNotice({ ok: false, msg: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card">
+      <h2>Change my password</h2>
+      <Flash notice={notice} />
+      <form className="grid" onSubmit={submit}>
+        <label>
+          Current password
+          <input type="password" autoComplete="current-password" required value={current} onChange={(e) => setCurrent(e.target.value)} />
+        </label>
+        <label>
+          New password (at least 8 characters)
+          <input type="password" autoComplete="new-password" minLength={8} required value={next} onChange={(e) => setNext(e.target.value)} />
+        </label>
+        <label>
+          Repeat new password
+          <input type="password" autoComplete="new-password" minLength={8} required value={again} onChange={(e) => setAgain(e.target.value)} />
+        </label>
+        <div>
+          <button disabled={busy}>Change password</button>
+        </div>
+      </form>
+    </div>
+  );
+}
 
 /** "2026-12" -> "December 2026". */
 function periodLabel(period: string): string {
@@ -232,6 +286,8 @@ export function MyProfile({ staffId }: { staffId: string | null }) {
           </>
         )}
       </div>
+
+      <ChangePassword />
 
       <div className="card">
         <h2>My profile</h2>
