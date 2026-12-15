@@ -1,7 +1,7 @@
-//! SQLite database: staff records, admin accounts, and stored files (photos, ID cards).
-//! Records are never deleted; exits and disables only change `status`.
+//! SQLite database: staff, admins, stored files (photos, ID cards), attendance and payments.
+//! Staff can be deleted by an admin. IDs are never reused, even after a delete.
 
-use crate::model::Staff;
+use crate::model::{Attendance, Payment, Staff};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS staff (
     card_id        TEXT NOT NULL DEFAULT '',   -- files.id of the ID card PDF
     password_hash  TEXT NOT NULL DEFAULT '',   -- Argon2 hash; never the password itself
     created_at     TEXT NOT NULL,
-    updated_at     TEXT NOT NULL
+    updated_at     TEXT NOT NULL,
+    dob            TEXT NOT NULL DEFAULT '',   -- YYYY-MM-DD; used for the automatic password
+    daily_rate     INTEGER NOT NULL DEFAULT 0  -- pay per day present (whole units)
 );
 CREATE TABLE IF NOT EXISTS admins (
     email          TEXT PRIMARY KEY COLLATE NOCASE,
@@ -33,15 +35,42 @@ CREATE TABLE IF NOT EXISTS admins (
 CREATE TABLE IF NOT EXISTS files (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     mime        TEXT NOT NULL,              -- image/jpeg or application/pdf
-    data        BLOB NOT NULL,              -- the file itself (photo or ID card)
+    data        BLOB NOT NULL,              -- the file itself
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS counters (
+    name        TEXT PRIMARY KEY,
+    value       INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS attendance (
+    staff_id      TEXT NOT NULL,
+    date          TEXT NOT NULL,              -- YYYY-MM-DD (server local date)
+    in_time       TEXT NOT NULL DEFAULT '',   -- HH:MM:SS; empty = not checked in
+    in_lat        REAL NOT NULL DEFAULT 0,
+    in_lng        REAL NOT NULL DEFAULT 0,
+    in_photo_id   TEXT NOT NULL DEFAULT '',   -- files.id of the ID card photo
+    out_time      TEXT NOT NULL DEFAULT '',
+    out_lat       REAL NOT NULL DEFAULT 0,
+    out_lng       REAL NOT NULL DEFAULT 0,
+    out_photo_id  TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (staff_id, date)
+);
+CREATE TABLE IF NOT EXISTS payments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id    TEXT NOT NULL,
+    period      TEXT NOT NULL,              -- YYYY-MM the payment is for
+    amount      INTEGER NOT NULL,
+    paid_on     TEXT NOT NULL,              -- YYYY-MM-DD
+    note        TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL
 );
 ";
 
 const COLS: &str = "id, photo_id, name, address, mobile, email, join_date, position, role, \
-                    department, exit_date, exit_reason, notes, status, card_id, created_at, updated_at, password_hash";
+                    department, exit_date, exit_reason, notes, status, card_id, created_at, updated_at, \
+                    password_hash, dob, daily_rate";
 
-/// Opens (creating if needed) the database file and makes sure the schema exists.
+/// Opens (creating if needed) the database file, makes sure the schema exists, and upgrades older files.
 pub fn open(path: &str) -> Result<Connection> {
     if let Some(dir) = std::path::Path::new(path).parent() {
         if !dir.as_os_str().is_empty() {
@@ -51,7 +80,22 @@ pub fn open(path: &str) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("cannot open database {path}"))?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
     conn.execute_batch(SCHEMA)?;
+    add_column_if_missing(&conn, "staff", "dob", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(&conn, "staff", "daily_rate", "INTEGER NOT NULL DEFAULT 0")?;
     Ok(conn)
+}
+
+/// Upgrades a database created by an older version.
+fn add_column_if_missing(conn: &Connection, table: &str, column: &str, decl: &str) -> Result<()> {
+    let found: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+        params![table, column],
+        |r| r.get(0),
+    )?;
+    if found == 0 {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"), [])?;
+    }
+    Ok(())
 }
 
 fn from_row(r: &Row) -> rusqlite::Result<Staff> {
@@ -74,6 +118,8 @@ fn from_row(r: &Row) -> rusqlite::Result<Staff> {
         created_at: r.get(15)?,
         updated_at: r.get(16)?,
         password_hash: r.get(17)?,
+        dob: r.get(18)?,
+        daily_rate: r.get(19)?,
     })
 }
 
@@ -94,37 +140,59 @@ pub fn update(conn: &Connection, s: &Staff) -> Result<()> {
     conn.execute(
         "UPDATE staff SET photo_id=?2, name=?3, address=?4, mobile=?5, email=?6, join_date=?7,
             position=?8, role=?9, department=?10, exit_date=?11, exit_reason=?12, notes=?13,
-            status=?14, card_id=?15, created_at=?16, updated_at=?17, password_hash=?18
+            status=?14, card_id=?15, created_at=?16, updated_at=?17, password_hash=?18, dob=?19,
+            daily_rate=?20
          WHERE id=?1",
         params![
             s.id, s.photo_id, s.name, s.address, s.mobile, s.email, s.join_date, s.position, s.role,
             s.department, s.exit_date, s.exit_reason, s.notes, s.status, s.card_id, s.created_at, s.updated_at,
-            s.password_hash
+            s.password_hash, s.dob, s.daily_rate
         ],
     )?;
     Ok(())
 }
 
-/// Inserts a new record with the next free ID, in one transaction, so two
-/// simultaneous saves can never receive the same ID. Returns the new ID.
+/// Inserts a new record with the next ID, in one transaction, so two simultaneous
+/// saves can never receive the same ID. The counter means a deleted ID is never reused.
 pub fn insert_new(conn: &mut Connection, mut s: Staff) -> Result<String> {
     let tx = conn.transaction()?;
+    let last: i64 = tx.query_row(
+        "SELECT COALESCE((SELECT value FROM counters WHERE name = 'staff_id'), 0)",
+        [],
+        |r| r.get(0),
+    )?;
     let max: i64 = tx.query_row(
         "SELECT COALESCE(MAX(CAST(SUBSTR(id, 6) AS INTEGER)), 0) FROM staff",
         [],
         |r| r.get(0),
     )?;
-    s.id = format!("AMDG-{:04}", max + 1);
+    let next = last.max(max) + 1;
     tx.execute(
-        &format!("INSERT INTO staff ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)"),
+        "INSERT INTO counters (name, value) VALUES ('staff_id', ?1)
+         ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+        params![next],
+    )?;
+    s.id = format!("AMDG-{next:04}");
+    tx.execute(
+        &format!("INSERT INTO staff ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)"),
         params![
             s.id, s.photo_id, s.name, s.address, s.mobile, s.email, s.join_date, s.position, s.role,
             s.department, s.exit_date, s.exit_reason, s.notes, s.status, s.card_id, s.created_at, s.updated_at,
-            s.password_hash
+            s.password_hash, s.dob, s.daily_rate
         ],
     )?;
     tx.commit()?;
     Ok(s.id)
+}
+
+/// Removes a staff row and their attendance and payments. The caller deletes their files first.
+pub fn delete_staff(conn: &mut Connection, id: &str) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM attendance WHERE staff_id = ?1", [id])?;
+    tx.execute("DELETE FROM payments WHERE staff_id = ?1", [id])?;
+    tx.execute("DELETE FROM staff WHERE id = ?1", [id])?;
+    tx.commit()?;
+    Ok(())
 }
 
 // ---------- admin accounts ----------
@@ -146,9 +214,9 @@ pub fn admin_put(conn: &Connection, email: &str, hash: &str) -> Result<()> {
     Ok(())
 }
 
-// ---------- files (photos and ID cards) ----------
+// ---------- files (photos, ID cards, attendance photos) ----------
 
-/// Stores a file and returns its ID, kept as text on the staff record.
+/// Stores a file and returns its ID, kept as text on the owning record.
 pub fn put_file(conn: &Connection, mime: &str, data: &[u8], created_at: &str) -> Result<String> {
     conn.execute(
         "INSERT INTO files (mime, data, created_at) VALUES (?1, ?2, ?3)",
@@ -167,10 +235,102 @@ pub fn get_file(conn: &Connection, file_id: &str) -> Result<Option<Vec<u8>>> {
         .optional()?)
 }
 
-/// Deletes an old file (replaced photo or card). Missing files are ignored.
+/// Deletes a stored file. Missing files are ignored.
 pub fn delete_file(conn: &Connection, file_id: &str) -> Result<()> {
     if let Ok(id) = file_id.parse::<i64>() {
         conn.execute("DELETE FROM files WHERE id = ?1", [id])?;
     }
     Ok(())
+}
+
+// ---------- attendance ----------
+
+const ATT_COLS: &str = "staff_id, date, in_time, in_lat, in_lng, in_photo_id, out_time, out_lat, out_lng, out_photo_id";
+
+fn att_from_row(r: &Row) -> rusqlite::Result<Attendance> {
+    Ok(Attendance {
+        staff_id: r.get(0)?,
+        date: r.get(1)?,
+        in_time: r.get(2)?,
+        in_lat: r.get(3)?,
+        in_lng: r.get(4)?,
+        in_photo_id: r.get(5)?,
+        out_time: r.get(6)?,
+        out_lat: r.get(7)?,
+        out_lng: r.get(8)?,
+        out_photo_id: r.get(9)?,
+    })
+}
+
+pub fn attendance_get(conn: &Connection, staff_id: &str, date: &str) -> Result<Option<Attendance>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {ATT_COLS} FROM attendance WHERE staff_id = ?1 AND date = ?2"),
+            params![staff_id, date],
+            att_from_row,
+        )
+        .optional()?)
+}
+
+/// Inserts or replaces the attendance row for one staff member and day.
+pub fn attendance_put(conn: &Connection, a: &Attendance) -> Result<()> {
+    conn.execute(
+        &format!("INSERT OR REPLACE INTO attendance ({ATT_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"),
+        params![
+            a.staff_id, a.date, a.in_time, a.in_lat, a.in_lng, a.in_photo_id,
+            a.out_time, a.out_lat, a.out_lng, a.out_photo_id
+        ],
+    )?;
+    Ok(())
+}
+
+/// All attendance rows whose date is between from and to (inclusive, YYYY-MM-DD strings).
+pub fn attendance_range(conn: &Connection, from: &str, to: &str) -> Result<Vec<Attendance>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ATT_COLS} FROM attendance WHERE date BETWEEN ?1 AND ?2 ORDER BY date, staff_id"
+    ))?;
+    let rows = stmt.query_map(params![from, to], att_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+// ---------- payments ----------
+
+fn pay_from_row(r: &Row) -> rusqlite::Result<Payment> {
+    Ok(Payment {
+        id: r.get(0)?,
+        staff_id: r.get(1)?,
+        period: r.get(2)?,
+        amount: r.get(3)?,
+        paid_on: r.get(4)?,
+        note: r.get(5)?,
+        created_at: r.get(6)?,
+    })
+}
+
+pub fn payment_insert(conn: &Connection, p: &Payment) -> Result<()> {
+    conn.execute(
+        "INSERT INTO payments (staff_id, period, amount, paid_on, note, created_at) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![p.staff_id, p.period, p.amount, p.paid_on, p.note, p.created_at],
+    )?;
+    Ok(())
+}
+
+/// Every payment made for one period (YYYY-MM).
+pub fn payments_in_period(conn: &Connection, period: &str) -> Result<Vec<Payment>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, staff_id, period, amount, paid_on, note, created_at FROM payments
+         WHERE period = ?1 ORDER BY paid_on, id",
+    )?;
+    let rows = stmt.query_map([period], pay_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Payments for one staff member, newest first.
+pub fn payments_for_staff(conn: &Connection, staff_id: &str) -> Result<Vec<Payment>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, staff_id, period, amount, paid_on, note, created_at FROM payments
+         WHERE staff_id = ?1 ORDER BY paid_on DESC, id DESC",
+    )?;
+    let rows = stmt.query_map([staff_id], pay_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }

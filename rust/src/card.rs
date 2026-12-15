@@ -1,7 +1,7 @@
-//! ID card PDF: 54 x 85.6 mm, portrait, built with printpdf.
+//! ID card PDF: 54 x 85.6 mm, portrait, built with printpdf. Photo and QR code side by side.
 
 use crate::model::Staff;
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use printpdf::*;
 
 const LOGO_PNG: &[u8] = include_bytes!("../assets/amdg-logo.png");
@@ -11,11 +11,17 @@ const BRAND: (f32, f32, f32) = (0.12, 0.23, 0.37);
 
 const W_MM: f32 = 54.0;
 const H_MM: f32 = 85.6;
+const PHOTO_W: f32 = 24.0;
+const PHOTO_H: f32 = 28.0;
+const QR_MM: f32 = 16.0;
 
 /// Rough centring: Helvetica averages about 0.55 em per character.
+fn text_width_mm(text: &str, size_pt: f32) -> f32 {
+    text.chars().count() as f32 * size_pt * 0.55 * 25.4 / 72.0
+}
+
 fn centred_x(text: &str, size_pt: f32) -> f32 {
-    let width_mm = text.chars().count() as f32 * size_pt * 0.55 * 25.4 / 72.0;
-    ((W_MM - width_mm) / 2.0).max(2.0)
+    ((W_MM - text_width_mm(text, size_pt)) / 2.0).max(2.0)
 }
 
 /// Places an image so it is `target_w` x `target_h` mm, with its bottom-left at (x, y).
@@ -54,7 +60,30 @@ pub fn normalize_photo(raw: &[u8]) -> Result<Vec<u8>> {
     Ok(out.into_inner())
 }
 
-pub fn build(staff: &Staff, photo_jpeg: Option<&[u8]>) -> Result<Vec<u8>> {
+/// QR code as a bitmap: black modules on white, with a 4-module quiet zone.
+fn qr_bitmap(data: &str) -> Result<printpdf::image_crate::DynamicImage> {
+    use printpdf::image_crate::{DynamicImage, ImageBuffer, Rgb};
+    use qrcode::{types::Color, QrCode};
+    let code = QrCode::new(data.as_bytes()).map_err(|e| anyhow!("QR code: {e:?}"))?;
+    let n = code.width() as i64;
+    let colors = code.to_colors();
+    const SCALE: u32 = 8;
+    const QUIET: i64 = 4;
+    let px = ((n + 2 * QUIET) as u32) * SCALE;
+    let img = ImageBuffer::from_fn(px, px, |x, y| {
+        let mx = (x / SCALE) as i64 - QUIET;
+        let my = (y / SCALE) as i64 - QUIET;
+        let dark = mx >= 0 && my >= 0 && mx < n && my < n && colors[(my * n + mx) as usize] == Color::Dark;
+        if dark {
+            Rgb([0, 0, 0])
+        } else {
+            Rgb([255, 255, 255])
+        }
+    });
+    Ok(DynamicImage::ImageRgb8(img))
+}
+
+pub fn build(staff: &Staff, photo_jpeg: Option<&[u8]>, verify_url: &str) -> Result<Vec<u8>> {
     let (doc, page, layer_id) = PdfDocument::new("AMDG ID Card", Mm(W_MM), Mm(H_MM), "Card");
     let layer = doc.get_page(page).get_layer(layer_id);
     let bold = doc.add_builtin_font(BuiltinFont::HelveticaBold)?;
@@ -69,7 +98,7 @@ pub fn build(staff: &Staff, photo_jpeg: Option<&[u8]>) -> Result<Vec<u8>> {
 
     // Logo at the top
     let logo = printpdf::image_crate::load_from_memory(LOGO_PNG).context("logo decode")?;
-    let logo_w = 40.0;
+    let logo_w = 30.0;
     let logo_h = logo_w * logo.height() as f32 / logo.width() as f32;
     let mut y = H_MM - 4.0 - logo_h;
     place_image(&layer, logo, (W_MM - logo_w) / 2.0, y, logo_w, logo_h);
@@ -78,14 +107,25 @@ pub fn build(staff: &Staff, photo_jpeg: Option<&[u8]>) -> Result<Vec<u8>> {
     text("Staff & Intern ID Card", y, 6.5, &regular, &ink);
     y -= 2.0;
 
-    if let Some(bytes) = photo_jpeg {
-        let photo = printpdf::image_crate::load_from_memory(bytes).context("photo decode")?;
-        let (pw, ph) = (26.0, 31.0);
-        y -= ph;
-        place_image(&layer, photo, (W_MM - pw) / 2.0, y, pw, ph);
-        y -= 3.0;
-    }
+    // Row: photo on the left, verification QR code on the right (centred if there is no photo)
+    y -= PHOTO_H;
+    let row_bottom = y;
+    let qr_x = match photo_jpeg {
+        Some(bytes) => {
+            let photo = printpdf::image_crate::load_from_memory(bytes).context("photo decode")?;
+            place_image(&layer, photo, 5.0, row_bottom, PHOTO_W, PHOTO_H);
+            32.0
+        }
+        None => (W_MM - QR_MM) / 2.0,
+    };
+    place_image(&layer, qr_bitmap(verify_url)?, qr_x, row_bottom + 4.0, QR_MM, QR_MM);
+    let caption = "Scan to verify";
+    let cap_size = 4.5;
+    let cap_x = qr_x + (QR_MM - text_width_mm(caption, cap_size)) / 2.0;
+    layer.set_fill_color(ink.clone());
+    layer.use_text(caption, cap_size, Mm(cap_x.max(0.5)), Mm(row_bottom + 1.0), &regular);
 
+    y -= 3.0;
     y -= 4.0;
     text(&staff.name, y, 11.0, &bold, &ink);
     y -= 3.5;

@@ -45,6 +45,13 @@ pub fn verify(secret: &[u8], token: &str) -> Option<String> {
     Some(email.to_string())
 }
 
+/// Short check code for the QR link on an ID card. It is derived from the secret, so the
+/// verify page cannot be used to look up other staff by guessing IDs.
+pub fn verify_code(secret: &[u8], staff_id: &str) -> String {
+    let full = hex::encode(sign(secret, &format!("verify|{staff_id}")));
+    full[..24].to_string()
+}
+
 /// Pulls the session cookie out of a Cookie header value.
 pub fn cookie_value(header: &str) -> Option<&str> {
     header

@@ -1,0 +1,239 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api } from "../api";
+import { errorText, Flash, InfoTable, money, PhotoOf, useLocationState, type Notice } from "../ui";
+import type { Payment, Staff } from "../types";
+
+type ActionResult = { card_error?: string | null } | undefined;
+
+export function StaffDetailPage() {
+  const { id = "" } = useParams();
+  const navigate = useNavigate();
+  const init = useLocationState<{ notice?: Notice; password?: string | null }>();
+  const [staff, setStaff] = useState<Staff | null>(null);
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(init.notice ?? null);
+  const [shownPassword, setShownPassword] = useState<string | null>(init.password ?? null);
+  const [exitDate, setExitDate] = useState("");
+  const [exitReason, setExitReason] = useState("");
+  const [confirmId, setConfirmId] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const reload = useCallback(async () => {
+    const [s, p] = await Promise.all([api.getStaff(id), api.paymentsForStaff(id)]);
+    setStaff(s);
+    setPayments(p);
+  }, [id]);
+
+  useEffect(() => {
+    reload().catch((e) => setLoadError(errorText(e)));
+  }, [reload]);
+
+  /** Runs an action, shows the result, then reloads the record. */
+  async function act(fn: () => Promise<ActionResult>, okMsg: string) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const r = await fn();
+      if (r?.card_error) setNotice({ ok: false, msg: `${okMsg} But the ID card could not be built: ${r.card_error}` });
+      else setNotice({ ok: true, msg: okMsg });
+      await reload();
+    } catch (e) {
+      setNotice({ ok: false, msg: errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function uploadPhoto(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const input = form.elements.namedItem("photo") as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) {
+      setNotice({ ok: false, msg: "Choose a photo first." });
+      return;
+    }
+    await act(() => api.uploadPhoto(id, file), "Photo updated.");
+    form.reset();
+  }
+
+  async function recordExit(e: FormEvent) {
+    e.preventDefault();
+    await act(() => api.setStatus(id, { status: "Exited", exit_date: exitDate, reason: exitReason }), "Status updated: Exited.");
+  }
+
+  async function remove() {
+    setBusy(true);
+    try {
+      await api.deleteStaff(id);
+      navigate("/", { state: { notice: { ok: true, msg: `Deleted ${id}.` } } });
+    } catch (e) {
+      setNotice({ ok: false, msg: errorText(e) });
+      setBusy(false);
+    }
+  }
+
+  if (loadError) return <Flash notice={{ ok: false, msg: loadError }} />;
+  if (!staff) return <p className="center muted">Loading…</p>;
+
+  const setStatus = (status: string) => () =>
+    act(() => api.setStatus(id, { status, exit_date: "", reason: "" }), `Status updated: ${status}.`);
+
+  return (
+    <>
+      <Flash notice={notice} />
+      {shownPassword && (
+        <div className="card password-box">
+          <strong>Sign-in password:</strong> <code>{shownPassword}</code>
+          <p className="muted">
+            Give this to {staff.name} and keep it safe. It is shown only now. Automatic password = last 4 digits of
+            the mobile number, then date of birth as DDMMYYYY.
+          </p>
+          <button className="secondary" onClick={() => setShownPassword(null)}>
+            Hide
+          </button>
+        </div>
+      )}
+
+      <div className="card">
+        <p>
+          <Link to="/">&larr; Back to list</Link>
+        </p>
+        <div className="grid">
+          <div>
+            <PhotoOf staff={staff} />
+            <form onSubmit={uploadPhoto}>
+              <label>
+                Replace photo (JPG or PNG)
+                <input type="file" name="photo" accept="image/jpeg,image/png" />
+              </label>
+              <button disabled={busy}>Upload photo</button>
+            </form>
+          </div>
+          <div>
+            <h3>
+              {staff.name} <span className={`badge badge-${staff.status}`}>{staff.status}</span>
+            </h3>
+            <InfoTable staff={staff} />
+          </div>
+        </div>
+
+        <h4>Actions</h4>
+        <div className="row">
+          <Link className="button secondary" to={`/staff/${staff.id}/edit`}>
+            Edit details
+          </Link>
+          <button
+            disabled={busy || staff.status !== "Active"}
+            onClick={() => act(() => api.regenerateCard(id), "ID card regenerated.")}
+          >
+            Regenerate ID card
+          </button>
+          {staff.card_id && (
+            <a className="button secondary" href={`/api/staff/${staff.id}/card`} target="_blank" rel="noreferrer">
+              Open current ID card
+            </a>
+          )}
+          <button
+            className="secondary"
+            disabled={busy}
+            onClick={async () => {
+              if (!staff.dob || !staff.mobile) {
+                setNotice({ ok: false, msg: "Add the mobile number and date of birth first." });
+                return;
+              }
+              setBusy(true);
+              try {
+                const r = await api.resetPassword(id);
+                setShownPassword(r.password);
+                setNotice({ ok: true, msg: "Password reset to the automatic password." });
+              } catch (e) {
+                setNotice({ ok: false, msg: errorText(e) });
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Reset password to automatic
+          </button>
+        </div>
+
+        <h4>Access</h4>
+        <div className="row">
+          {staff.status === "Active" ? (
+            <button className="danger" disabled={busy} onClick={setStatus("Disabled")}>
+              Disable access
+            </button>
+          ) : (
+            <button disabled={busy} onClick={setStatus("Active")}>
+              Reactivate
+            </button>
+          )}
+        </div>
+        {staff.status !== "Exited" && (
+          <form className="grid" style={{ marginTop: 12 }} onSubmit={recordExit}>
+            <label>
+              Exit date
+              <input type="date" required value={exitDate} onChange={(e) => setExitDate(e.target.value)} />
+            </label>
+            <label>
+              Reason for exit (optional)
+              <input value={exitReason} onChange={(e) => setExitReason(e.target.value)} />
+            </label>
+            <div>
+              <button className="danger" disabled={busy}>
+                Record exit
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+
+      <div className="card table-wrap">
+        <h4>Payments</h4>
+        {payments.length === 0 ? (
+          <p className="muted">No payments recorded yet.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Month</th>
+                <th>Paid on</th>
+                <th className="num">Amount</th>
+                <th>Note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payments.map((p) => (
+                <tr key={p.id}>
+                  <td>{p.period}</td>
+                  <td>{p.paid_on}</td>
+                  <td className="num">{money(p.amount)}</td>
+                  <td>{p.note || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="muted">Record new payments on the Payments page.</p>
+      </div>
+
+      <div className="card">
+        <h4>Delete record</h4>
+        <p className="muted">
+          Permanently deletes this record, its photo, ID card, attendance and payments. This cannot be undone. To only
+          block sign-in, use "Disable access" instead.
+        </p>
+        <label>
+          Type <strong>{staff.id}</strong> to confirm
+          <input value={confirmId} onChange={(e) => setConfirmId(e.target.value)} />
+        </label>
+        <button className="danger" disabled={busy || confirmId.trim() !== staff.id} onClick={() => void remove()}>
+          Delete permanently
+        </button>
+      </div>
+    </>
+  );
+}

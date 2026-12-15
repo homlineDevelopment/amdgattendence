@@ -1,61 +1,48 @@
-# AMDG Staff & Intern Portal (Rust + SQLite)
+# AMDG Staff & Intern Portal (Rust API + React)
 
-A single Rust server (axum). Everything is stored in one SQLite file:
-
-- **Records:** table `staff`
-- **Photos and ID cards:** table `files` (the PDF and JPEG bytes are stored in the database)
-- **Sign-in:** Google Workspace accounts only (OAuth; domain enforced). Google is used for sign-in only.
-
-Status: **written but not yet compiled** on this machine. Windows Application Control blocks `cargo.exe`.
+- **Backend:** Rust (axum) JSON API in `rust/`, with SQLite storage (one `.db` file).
+- **Frontend:** React + TypeScript (Vite) in `frontend/`. The Rust server serves the built app, so everything runs on one address.
 
 ## Layout
 
 | Path | What it does |
 |---|---|
-| `src/main.rs` | Routes, page handlers, sign-in callback, config |
-| `src/db.rs` | SQLite schema and queries (staff and files) |
-| `src/model.rs` | Business rules: IDs, validation, card rebuilds, photos |
-| `src/card.rs` | ID card PDF (54 × 85.6 mm) and photo normalising |
-| `src/auth.rs` | Signed session cookies (HMAC-SHA256) |
-| `src/google.rs` | Google sign-in code exchange |
-| `src/html.rs` | Server-rendered pages (plain HTML forms) |
-| `assets/amdg-logo.png` | Logo printed on the card |
-| `Dockerfile` | Container build for hosting |
+| `rust/src/main.rs` | Config, admin account, routes, serves the React build |
+| `rust/src/api.rs` | JSON endpoints (sign-in, staff, photos, ID cards, attendance, payments, reports) |
+| `rust/src/model.rs` | Business rules: IDs, automatic password, attendance, payments, summaries, CSV |
+| `rust/src/db.rs` | SQLite schema and queries |
+| `rust/src/card.rs` | ID card PDF (54 × 85.6 mm) with photo and QR code |
+| `rust/src/auth.rs` | Signed session cookies and ID-card check codes |
+| `frontend/src/pages/` | React pages: staff list and forms, take attendance, attendance reports, payments, card check |
 
-## Behaviour
+## Features
 
-- Admins: list, search, filter, add/edit, photo upload, disable/reactivate, record exit.
-- Staff: see only their own profile and download their ID card.
-- IDs (`AMDG-0001`, …) are assigned inside a database transaction, so they are always unique.
-- ID card rebuilt automatically on create, on detail or photo change, and on reactivation. The previous card is deleted from the database.
-- Photos are converted to JPEG (max 400 px) on upload.
-- Records are never deleted; exits and disables only change status.
+- **Staff (admin):** add, edit, search, filter; photo upload; disable, reactivate, record exit; **delete permanently** (type the ID to confirm).
+- **Automatic password:** when a new staff member is saved without a password, the password is the last 4 digits of the mobile number followed by the date of birth as DDMMYYYY (e.g. `321015031990`). It is shown once after saving. "Reset password to automatic" on the detail page applies it to existing records.
+- **ID card:** photo and a QR code. The QR code opens `PUBLIC_URL/verify/<ID>?t=<code>`, which shows the person's name, position and status. The code stops anyone guessing other IDs.
+- **Take attendance (admin):** photograph the ID card with the phone camera. The QR code gives the staff ID. The current location is recorded with the photo. The first scan of the day is the check-in, and the second is the check-out.
+- **Attendance reports (admin):** monthly (day by day, ✓ = present) or yearly (days present per month) for all staff, filtered by position, status, department and search. Export to CSV (opens in Excel).
+- **Payments (admin):** for a month, each person's days present × daily pay rate = earned. Record payments (amount, date, note). Balance = earned − paid. Filters and CSV export. Each detail page lists that person's payments.
+- **Staff:** see their own profile and download their ID card.
 
 ## Setup
 
-1. **Google Cloud (sign-in only):** create a project, the OAuth consent screen (Internal), and a Web OAuth client. Add the redirect URI `{PUBLIC_URL}/auth/callback`. No Sheets, Drive or service account is needed.
-2. **Configure:** copy `.env.example` to `.env` (or set the variables on your host). `SESSION_SECRET` can be made with `openssl rand -hex 32`.
+1. Copy `.env.example` to `.env` in `rust/` and fill in `ADMIN_PASSWORD` and `SESSION_SECRET` (`openssl rand -hex 32`).
+2. Build the frontend once: `cd frontend && npm install && npm run build`.
+3. Run the server: `cd rust && cargo run`, then open http://localhost:8080.
 
-## Build and run locally
-
-```
-cd rust
-cargo build --release
-cargo run
-```
-
-Then open http://localhost:8080. The database file is created at `DB_PATH` on first start.
+For frontend development, run `npm run dev` in `frontend/` (port 5173). It proxies `/api` to the Rust server on port 8080.
 
 ## Deploy
 
-Use a container host with a **persistent disk**, because the database file must survive restarts and redeploys:
+The `Dockerfile` is at the **repository root** (it builds both the frontend and the server). On Render, use the repository root as the root directory, and set the Dockerfile path to `Dockerfile`. Add a **Disk** mounted at `/data`, and set `DB_PATH=/data/amdg.db` and `PUBLIC_URL` to the Render URL.
 
-**Render:** New > Web Service > Docker, root directory `rust`. Add a **Disk** mounted at `/data`, set `DB_PATH=/data/amdg.db` and `PUBLIC_URL` to the Render URL. Add `https://YOUR-RENDER-URL/auth/callback` to the OAuth client.
+Back up the database by copying the `.db` file (stop the server first, or use SQLite's `.backup`).
 
-Back up the database by copying the `.db` file (stop the server first, or use the SQLite `.backup` command).
+## Notes and limits
 
-## Known limitations
-
-- The Google ID token's signature is not re-checked. It is read directly from Google's token endpoint over HTTPS. A stricter setup would verify it against Google's published keys.
-- The PDF uses built-in Helvetica, so names in non-Latin scripts won't render.
-- Stored photos and cards grow the database. At a few hundred people with small JPEGs and PDFs, this stays small.
+- Attendance can only be taken by an admin. The attendance photo and the location are stored as evidence.
+- The automatic password is built from data that can be guessed (mobile digits and birth date). Staff should change it, or you can set a stronger password for sensitive accounts.
+- Deleting a staff member removes their attendance and payment rows, but not the attendance photos already stored.
+- The PDF uses built-in Helvetica, so names in non-Latin scripts will not render.
+- Attendance dates use the server's local time zone. Set `TZ` on the host if it differs from the office.
