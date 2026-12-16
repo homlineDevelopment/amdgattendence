@@ -8,6 +8,8 @@ export interface FileStore {
   /** The file, or null when there is no such key. */
   get(key: string): Promise<Uint8Array | null>;
   remove(key: string): Promise<void>;
+  /** Makes sure the place to keep files exists (the Storage bucket). */
+  init?(): Promise<void>;
 }
 
 /** Supabase Storage, through the service-role key. The bucket must be private. */
@@ -19,6 +21,14 @@ export class SupabaseStore implements FileStore {
     private readonly bucket: string,
   ) {
     this.client = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+  }
+
+  /** Creates the private bucket if it is not there yet. */
+  async init(): Promise<void> {
+    const { error } = await this.client.storage.createBucket(this.bucket, { public: false });
+    if (error && !/already exists|duplicate/i.test(error.message)) {
+      throw new Error(`Could not create the "${this.bucket}" Storage bucket: ${error.message}`);
+    }
   }
 
   async put(key: string, data: Uint8Array, mime: string): Promise<void> {

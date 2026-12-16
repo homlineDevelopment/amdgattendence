@@ -21,12 +21,20 @@ export interface Config {
 
 type Env = Record<string, string | undefined>;
 
+function fail(message: string): never {
+  throw new Error(message);
+}
+
 export function loadConfig(env: Env = process.env): Config {
-  const need = (name: string): string => {
-    const v = env[name]?.trim();
-    if (!v) throw new Error(`Missing environment variable: ${name}`);
-    return v;
+  /** The first of these settings that has a value (several names are accepted for the same setting). */
+  const pick = (...names: string[]): string | undefined => {
+    for (const n of names) {
+      const v = env[n]?.trim();
+      if (v) return v;
+    }
+    return undefined;
   };
+  const need = (...names: string[]): string => pick(...names) ?? fail(`Missing environment variable: ${names[0]}`);
   const sessionSecret = need("SESSION_SECRET");
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET must be at least 32 characters");
 
@@ -40,14 +48,19 @@ export function loadConfig(env: Env = process.env): Config {
   const publicUrl = (env.PUBLIC_URL?.trim() || (vercelHost ? `https://${vercelHost}` : "http://localhost:8080")).replace(/\/+$/, "");
 
   return {
-    databaseUrl: need("DATABASE_URL"),
-    supabaseUrl: storageDir ? (env.SUPABASE_URL ?? "") : need("SUPABASE_URL"),
-    supabaseKey: storageDir ? (env.SUPABASE_SERVICE_ROLE_KEY ?? "") : need("SUPABASE_SERVICE_ROLE_KEY"),
+    // The Vercel + Supabase integration names these POSTGRES_URL, NEXT_PUBLIC_SUPABASE_URL and so on (and with a
+    // custom prefix, for example DATABASE_POSTGRES_URL), so those are accepted too.
+    databaseUrl: need("DATABASE_URL", "POSTGRES_URL", "DATABASE_POSTGRES_URL"),
+    supabaseUrl: storageDir ? (pick("SUPABASE_URL") ?? "") : need("SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "DATABASE_SUPABASE_URL"),
+    supabaseKey: storageDir
+      ? (pick("SUPABASE_SERVICE_ROLE_KEY") ?? "")
+      : need("SUPABASE_SERVICE_ROLE_KEY", "DATABASE_SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SECRET_KEY", "DATABASE_SUPABASE_SECRET_KEY"),
     bucket: env.SUPABASE_BUCKET?.trim() || "amdg-files",
     storageDir,
     sessionSecret,
     aadhaarKey: env.AADHAAR_KEY?.trim() || sessionSecret,
-    adminEmail: env.ADMIN_EMAIL?.trim().toLowerCase() || undefined,
+    // ADMIN_EMAILS (a list, from the earlier version) is accepted too: its first address is the admin.
+    adminEmail: (pick("ADMIN_EMAIL") ?? pick("ADMIN_EMAILS")?.split(/[\s,;]+/)[0])?.toLowerCase() || undefined,
     adminPassword,
     publicUrl,
   };

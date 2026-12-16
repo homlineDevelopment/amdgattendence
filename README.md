@@ -24,7 +24,7 @@ Needs Node.js 22 and a Postgres database (a free Supabase project, or Postgres i
 
 1. `npm install` and `npm --prefix frontend install`, then `npm --prefix frontend run build`.
 2. Copy the settings below into a file named `.env.local` (it is git-ignored).
-3. `npm run db:push` creates the tables, and the Storage bucket when Supabase is configured.
+3. The tables and the Storage bucket are created automatically on the first request. `npm run db:push` does the same by hand if you prefer.
 4. `npm run dev` serves the API and the built frontend at http://localhost:8081.
 
 To keep photos and ID cards in a local folder instead of Supabase Storage, set `STORAGE_DIR=./data/files`.
@@ -34,6 +34,8 @@ For frontend development run `npm --prefix frontend run dev` (port 5173) next to
 `npm test` runs the tests. They need a local Postgres and use the `TEST_DATABASE_URL` variable (default `postgres://amdg:amdg@127.0.0.1:5432/amdg_test`). They erase that database each run.
 
 ### Settings (`.env.local`, and Vercel's Environment Variables)
+
+The Vercel + Supabase integration creates variables with other names, and those work too: `POSTGRES_URL` (or `DATABASE_POSTGRES_URL`) for `DATABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL` for `SUPABASE_URL`, and `DATABASE_SUPABASE_SERVICE_ROLE_KEY` for `SUPABASE_SERVICE_ROLE_KEY`. `ADMIN_EMAILS` (a list) works for `ADMIN_EMAIL`: its first address is the admin. The names in the table win when both are set.
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -51,7 +53,7 @@ For frontend development run `npm --prefix frontend run dev` (port 5173) next to
 ## Deploy on Vercel with Supabase (free plans)
 
 1. **Supabase:** create a project. In *Project Settings, Database* copy the **Transaction pooler** connection string (port 6543). In *Project Settings, API* copy the project URL and the `service_role` key.
-2. **Tables and bucket:** put `DATABASE_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` and run `npm run db:push` once.
+2. **Tables and bucket:** nothing to run. The first request creates any missing tables and the private `amdg-files` bucket. (`npm run db:push` does it by hand.)
 3. **Vercel:** import the repository (or run `vercel`). The build settings come from `vercel.json`. Add the settings above under *Settings, Environment Variables*, with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SESSION_SECRET` and `AADHAAR_KEY` too.
 4. Open the site, sign in as the admin, and press **Rebuild all ID cards** if you moved existing data.
 

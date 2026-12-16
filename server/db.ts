@@ -9,7 +9,8 @@ export type Sql = postgres.Sql;
  * the pooler does not keep prepared statements. A few connections are allowed so a query made outside a
  * transaction while one is open waits for another connection instead of deadlocking.
  */
-export function connect(url: string): Sql {
+export function connect(rawUrl: string): Sql {
+  const url = cleanUrl(rawUrl);
   const local = /@(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(url);
   return postgres(url, {
     max: 3,
@@ -19,6 +20,18 @@ export function connect(url: string): Sql {
     ssl: local ? false : "require",
     onnotice: () => {},
   });
+}
+
+/** Supabase's pooled URL from the Vercel integration ends in `?supa=base-pooler.x`: a pooler hint that Postgres itself rejects. */
+export function cleanUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if (!u.searchParams.has("supa")) return url;
+    u.searchParams.delete("supa");
+    return u.toString();
+  } catch {
+    return url;
+  }
 }
 
 /** Runs `f` in one transaction. Use only the `q` it receives inside. */

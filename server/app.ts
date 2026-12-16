@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import type { AppContext } from "./context.js";
 import { ApiError } from "./errors.js";
 import { ensureAdmin } from "./login.js";
+import { ensureSchema } from "./setup.js";
 import { attendanceRoutes } from "./routes/attendance.js";
 import { payRoutes } from "./routes/pay.js";
 import { staffRoutes } from "./routes/staff.js";
@@ -11,8 +12,10 @@ import { staffRoutes } from "./routes/staff.js";
 export function createApp(ctx: AppContext): Hono {
   const app = new Hono();
 
-  // The admin account from the environment is written to the database before the first request is handled.
+  // Before the first request is handled: the tables and bucket exist, and the admin account from the
+  // environment is in the database.
   app.use("/api/*", async (_c, next) => {
+    await ensureSchema(ctx);
     await ensureAdmin(ctx);
     await next();
   });

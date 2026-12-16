@@ -13,7 +13,8 @@
     "dev": "tsx server/dev.ts",
     "db:push": "tsx scripts/db-push.ts",
     "migrate": "tsx scripts/migrate-sqlite-to-postgres.ts",
-    "check": "tsx scripts/check-data.ts"
+    "check": "tsx scripts/check-data.ts",
+    "schema:gen": "tsx scripts/gen-schema.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",

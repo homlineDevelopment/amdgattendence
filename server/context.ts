@@ -9,6 +9,8 @@ export interface AppContext {
   files: FileStore;
   /** Set once the admin account from the environment has been written to the database. */
   adminReady?: Promise<void>;
+  /** Set once the tables and the Storage bucket exist. */
+  schemaReady?: Promise<void>;
 }
 
 export function createContext(cfg: Config, overrides: Partial<Pick<AppContext, "sql" | "files">> = {}): AppContext {
