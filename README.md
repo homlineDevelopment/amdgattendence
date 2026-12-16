@@ -1,6 +1,6 @@
 # AMDG Staff & Intern Portal
 
-A Rust (axum) JSON API with SQLite storage, and a React (TypeScript, Vite) frontend. The server serves the built app, so the whole portal runs on one address.
+A TypeScript (Hono) JSON API for Vercel with Supabase Postgres and Storage, and a React (TypeScript, Vite) frontend.
 
 The older Google Apps Script version (`Code.gs`, `Index.html`, `appsscript.json`) is no longer used.
 
@@ -20,55 +20,76 @@ The older Google Apps Script version (`Code.gs`, `Index.html`, `appsscript.json`
 
 ## Run locally
 
-Requires Rust (stable) and Node.js 22.
+Needs Node.js 22 and a Postgres database (a free Supabase project, or Postgres installed on your computer). On Windows with Smart App Control on, run it inside WSL: the native modules (`@node-rs/argon2`, `sharp`) are unsigned and Windows blocks them.
 
-1. Build the frontend once: `cd frontend && npm install && npm run build`.
-2. In `rust/`, set the environment variables below, then run `cargo run`.
-3. Open http://localhost:8080.
+1. `npm install` and `npm --prefix frontend install`, then `npm --prefix frontend run build`.
+2. Copy the settings below into a file named `.env.local` (it is git-ignored).
+3. `npm run db:push` creates the tables, and the Storage bucket when Supabase is configured.
+4. `npm run dev` serves the API and the built frontend at http://localhost:8081.
 
-### Windows shortcut (no Docker)
+To keep photos and ID cards in a local folder instead of Supabase Storage, set `STORAGE_DIR=./data/files`.
 
-Copy `rust/.env.example` to `rust/.env` and fill it in, then run `.\run-local.ps1` from the repository root. It loads `rust/.env` (the server does not read `.env` files itself), builds the frontend if `frontend/dist` is missing, and starts the server. Add `-Rebuild` to force a frontend rebuild, or `-Dev` to also start the Vite dev server.
+For frontend development run `npm --prefix frontend run dev` (port 5173) next to `npm run dev`.
 
-For frontend development, run `npm run dev` in `frontend/` (port 5173). It proxies `/api` to the Rust server on port 8080.
+`npm test` runs the tests. They need a local Postgres and use the `TEST_DATABASE_URL` variable (default `postgres://amdg:amdg@127.0.0.1:5432/amdg_test`). They erase that database each run.
 
-### Environment variables
+### Settings (`.env.local`, and Vercel's Environment Variables)
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `SESSION_SECRET` | yes | At least 32 characters. Signs cookies and ID-card check codes (`openssl rand -hex 32`). |
-| `ADMIN_EMAIL` | first run | Admin account to create or update at start-up. |
-| `ADMIN_PASSWORD` | first run | At least 8 characters. Applied at start-up. |
-| `PUBLIC_URL` | yes, in production | Public address, printed in the ID card QR code. |
-| `DB_PATH` | no | SQLite file. Default `data/amdg.db`. |
-| `FRONTEND_DIR` | no | Built frontend. Default `../frontend/dist`. |
-| `PORT` | no | Default `8080`. |
+| `DATABASE_URL` | yes | Postgres connection string. On Vercel use Supabase's **transaction pooler** URL (port 6543). |
+| `SUPABASE_URL` | yes, unless `STORAGE_DIR` | The project URL, `https://<ref>.supabase.co`. |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes, unless `STORAGE_DIR` | Server-only key for Storage. Never put it in the frontend. |
+| `SUPABASE_BUCKET` | no | Storage bucket for photos and cards. Default `amdg-files` (private). |
+| `SESSION_SECRET` | yes | At least 32 random characters. Signs session cookies and ID-card check codes. |
+| `ADMIN_EMAIL` | yes, first run | Admin account, created or updated on the first request. |
+| `ADMIN_PASSWORD` | yes, first run | At least 8 characters. |
+| `AADHAAR_KEY` | recommended | Encrypts Aadhaar numbers. Set it once and **never change it**, or saved numbers cannot be read. Defaults to `SESSION_SECRET`. |
+| `PUBLIC_URL` | recommended | Public address, printed in the ID card QR code. Defaults to the Vercel URL. |
+| `STORAGE_DIR` | no | A local folder for photos and cards instead of Supabase Storage. |
 
-## Deploy
+## Deploy on Vercel with Supabase (free plans)
 
-The `Dockerfile` is at the repository root. It builds the frontend and the server into one image. On Render, use the repository root and the `Dockerfile`, add a **Disk** mounted at `/data`, and set `DB_PATH=/data/amdg.db` and `PUBLIC_URL` to the Render address.
+1. **Supabase:** create a project. In *Project Settings, Database* copy the **Transaction pooler** connection string (port 6543). In *Project Settings, API* copy the project URL and the `service_role` key.
+2. **Tables and bucket:** put `DATABASE_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` and run `npm run db:push` once.
+3. **Vercel:** import the repository (or run `vercel`). The build settings come from `vercel.json`. Add the settings above under *Settings, Environment Variables*, with `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SESSION_SECRET` and `AADHAAR_KEY` too.
+4. Open the site, sign in as the admin, and press **Rebuild all ID cards** if you moved existing data.
+
+Free-plan limits worth knowing:
+
+- **Vercel Hobby** is for non-commercial use. A request body is at most 4.5 MB, so very large phone photos can fail to upload; photos are cut to 300 x 400 after they arrive.
+- **Supabase free** has 500 MB of database and 1 GB of Storage, and **pauses the project after about a week without activity** (unpause it in the dashboard).
+
+### Moving data from the earlier Rust/SQLite version
+
+```sh
+npm run migrate -- path/to/amdg.db   # the target database must be empty
+npm run check -- 2026-11             # prints counts and a payments report to compare
+```
+
+Staff, photos, attendance, payments, salary history, bonuses and the audit log are copied. The admin account comes from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. ID cards are not copied; rebuild them so the QR codes point at the new address. The Rust server itself was removed from this repository: it is in the git history (before the commit that removed `rust/`).
+
+### Sample data
+
+`seed-sample-data.ps1` adds clearly fake people, photos, pay changes and bonuses through the API (`-BaseUrl http://localhost:8081`). `seed-sample-attendance.sh` and `sample-data/seed_attendance.py` write backdated check-ins straight into an SQLite file and have not been ported to Postgres.
 
 ## Backup and restore
 
-The database is one SQLite file (`DB_PATH`). To back it up while the server runs, use SQLite's online backup:
-
-```sh
-sqlite3 /data/amdg.db ".backup '/data/backups/amdg-$(date +%F).db'"
-```
-
-To restore, stop the server, replace the database file with the backup, and start the server again. Test a restore on a copy before you need one.
+Use Supabase's backups (*Database, Backups*) or `pg_dump "$DATABASE_URL" > backup.sql`. Photos and cards are in the Storage bucket; they can be rebuilt (cards) or must be copied from the bucket (photos).
 
 ## Layout
 
 | Path | What it does |
 |---|---|
-| `rust/src/main.rs` | Configuration, admin account, routes, serves the frontend |
-| `rust/src/api.rs` | JSON endpoints and the access rules for each one |
-| `rust/src/model.rs` | Staff records, passwords, sign-in, payments, audit log |
-| `rust/src/attendance.rs` | Check-in and check-out, the 50 m rule, reports |
-| `rust/src/db.rs` | SQLite schema and queries |
-| `rust/src/card.rs` | ID card PDF |
-| `rust/src/auth.rs` | Signed session cookies and ID-card check codes |
+| `api/[...route].ts` | The Vercel function: every `/api/*` request |
+| `server/app.ts`, `server/routes/` | Routes and the access rules for each one |
+| `server/model.ts` | Staff records, passwords, photos, ID cards, audit log |
+| `server/attendance.ts` | Check-in and check-out, the 50 m rule, reports |
+| `server/pay.ts`, `server/salary.ts` | Payments, bonuses, effective-dated pay rates, departments |
+| `server/aadhaar.ts` | Aadhaar validation, encryption and masking |
+| `server/auth.ts`, `server/login.ts` | Session cookies, passwords, sign-in lockout |
+| `server/card.ts` | 3:4 photo cropping and the ID card PDF |
+| `server/db.ts`, `db/schema.sql` | Postgres queries and schema |
+| `server/storage.ts` | Supabase Storage, local folder and in-memory file stores |
+| `scripts/` | `db-push`, `migrate-sqlite-to-postgres`, `check-data` |
 | `frontend/src/pages/` | React pages |
-
-See `rust/README.md` for more detail.
