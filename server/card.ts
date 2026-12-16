@@ -15,8 +15,10 @@ const QR_MM = 16;
 const PHOTO_PX_W = 300;
 const PHOTO_PX_H = 400;
 
-// Brand colour on the card, as in the Rust version (a placeholder navy).
-const BRAND = rgb(0.12, 0.23, 0.37);
+// AMDG logo colours. The deeper amber is for text, since the logo's own amber is too light to read on white.
+const AMBER = rgb(0.976, 0.651, 0.102); // #F9A61A
+const AMBER_TEXT = rgb(0.851, 0.541, 0); // #D98A00
+const GREY = rgb(0.655, 0.663, 0.675); // #A7A9AC
 const INK = rgb(0.15, 0.15, 0.15);
 
 const mm = (v: number): number => (v * 72) / 25.4;
@@ -98,9 +100,13 @@ export async function buildCard(staff: Staff, photoJpeg: Uint8Array | null, veri
   y -= 3;
   centred(staff.department, y, 8, regular);
   y -= 3.5;
-  centred(`ID: ${staff.id}`, y, 8.5, bold, BRAND);
+  centred(`ID: ${staff.id}`, y, 8.5, bold, AMBER_TEXT);
   y -= 3;
-  centred(`Joined: ${staff.join_date}`, y, 7, regular);
+  centred(`Joined: ${staff.join_date}`, y, 7, regular, rgb(0.4, 0.41, 0.42));
+
+  // Amber strip along the bottom edge, with a thin grey line above it
+  page.drawRectangle({ x: 0, y: 0, width: mm(W_MM), height: mm(2.5), color: AMBER });
+  page.drawRectangle({ x: mm(5), y: mm(3.4), width: mm(W_MM - 10), height: mm(0.2), color: GREY });
 
   return doc.save();
 }
