@@ -1,7 +1,7 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
-import { errorText, type Notice } from "../ui";
+import { errorText, money, type Notice } from "../ui";
 import type { StaffInput } from "../types";
 
 const EMPTY: StaffInput = {
@@ -120,15 +120,28 @@ export function StaffFormPage() {
             Department
             <input value={form.department} onChange={text("department")} />
           </label>
-          <label>
-            Pay per day present
-            <input
-              type="number"
-              min={0}
-              value={form.daily_rate}
-              onChange={(e) => setForm((f) => ({ ...f, daily_rate: Number(e.target.value) || 0 }))}
-            />
-          </label>
+          {isNew ? (
+            <label>
+              Pay per day present (starting rate)
+              <input
+                type="number"
+                min={0}
+                value={form.daily_rate}
+                onChange={(e) => setForm((f) => ({ ...f, daily_rate: Number(e.target.value) || 0 }))}
+              />
+            </label>
+          ) : (
+            <div>
+              <label>Pay per day present</label>
+              <p style={{ margin: "8px 0 4px" }}>
+                <strong>{money(form.daily_rate)}</strong>
+              </p>
+              <p className="hint">
+                To change pay or add a bonus, use <Link to={`/staff/${id}/salary`}>Salary &amp; bonus</Link>. It keeps the
+                history and does not change past months.
+              </p>
+            </div>
+          )}
           <label>
             {isNew ? "Sign-in password (optional)" : "Reset sign-in password (leave blank to keep)"}
             <input

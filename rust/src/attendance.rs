@@ -227,15 +227,19 @@ pub fn audit_log(st: &AppState, session_id: i64) -> Result<Vec<AuditEntry>> {
     })
 }
 
-/// Days each staff member was present in a date range (distinct session dates).
-pub fn present_days(c: &Connection, from: &str, to: &str) -> Result<HashMap<String, u32>> {
+/// The distinct days each staff member was present in a date range, oldest first.
+pub fn present_dates(c: &Connection, from: &str, to: &str) -> Result<HashMap<String, Vec<String>>> {
     let mut stmt = c.prepare(
-        "SELECT staff_id, COUNT(DISTINCT date) FROM attendance_sessions WHERE date BETWEEN ?1 AND ?2 GROUP BY staff_id",
+        "SELECT DISTINCT staff_id, date FROM attendance_sessions WHERE date BETWEEN ?1 AND ?2 ORDER BY date",
     )?;
     let rows = stmt
-        .query_map(params![from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?
-        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-    Ok(rows)
+        .query_map(params![from, to], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    for (staff, date) in rows {
+        map.entry(staff).or_default().push(date);
+    }
+    Ok(map)
 }
 
 /// Copies the old one-row-per-day attendance into sessions, once. Old times are read as IST.

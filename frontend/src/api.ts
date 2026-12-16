@@ -1,11 +1,14 @@
 import type {
   AuditRow,
   DayRow,
+  DepartmentRow,
   Marked,
   Me,
   Payment,
   PayRow,
   ReportFilters,
+  SalaryDetail,
+  SalaryRow,
   SaveResult,
   Staff,
   StaffInput,
@@ -117,4 +120,19 @@ export const api = {
     id: number,
     body: { amount: number; paid_on: string; note: string; reason: string },
   ) => request<{ ok: boolean }>("PUT", `/api/payments/item/${id}`, body),
+
+  /** Admin: pay rate history and bonuses of one person. */
+  salaryDetail: (id: string) => request<SalaryDetail>("GET", `/api/staff/${enc(id)}/salary`),
+  /** Admin: a new pay per day from a date. Earlier days keep the old rate. */
+  setSalary: (id: string, body: { effective_from: string; daily_rate: number; reason: string }) =>
+    request<{ ok: boolean }>("POST", `/api/staff/${enc(id)}/salary`, body),
+  addBonus: (id: string, body: { period: string; amount: number; awarded_on: string; reason: string }) =>
+    request<{ ok: boolean }>("POST", `/api/staff/${enc(id)}/bonus`, body),
+  salaryOverview: () => request<SalaryRow[]>("GET", "/api/salary/overview"),
+
+  departments: () => request<DepartmentRow[]>("GET", "/api/departments"),
+  renameDepartment: (from: string, to: string) =>
+    request<{ changed: number }>("POST", "/api/departments/rename", { from, to }),
+  moveStaff: (staff_ids: string[], department: string) =>
+    request<{ changed: number }>("POST", "/api/departments/move", { staff_ids, department }),
 };

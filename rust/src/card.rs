@@ -12,7 +12,7 @@ const BRAND: (f32, f32, f32) = (0.12, 0.23, 0.37);
 const W_MM: f32 = 54.0;
 const H_MM: f32 = 85.6;
 const PHOTO_W: f32 = 24.0;
-const PHOTO_H: f32 = 28.0;
+const PHOTO_H: f32 = 32.0; // 3:4 with PHOTO_W
 const QR_MM: f32 = 16.0;
 
 /// Rough centring: Helvetica averages about 0.55 em per character.
@@ -50,11 +50,18 @@ fn place_image(
     );
 }
 
-/// Converts an uploaded JPG/PNG to a JPEG no larger than 400 px, for storage and the card.
+/// Converts an uploaded JPG/PNG to a 3:4 portrait JPEG (at most 300 x 400 px), for storage and the card.
+/// The largest 3:4 area is cut out of the photo, centred sideways and nearer the top so faces stay in frame.
 pub fn normalize_photo(raw: &[u8]) -> Result<Vec<u8>> {
-    use printpdf::image_crate::{load_from_memory, ImageOutputFormat};
+    use printpdf::image_crate::{imageops::FilterType, load_from_memory, ImageOutputFormat};
     let img = load_from_memory(raw).context("not an image")?;
-    let small = img.thumbnail(400, 400);
+    let (w, h) = (img.width(), img.height());
+    if w < 3 || h < 4 {
+        return Err(anyhow!("image too small"));
+    }
+    let (cw, ch) = if w * 4 >= h * 3 { (h * 3 / 4, h) } else { (w, w * 4 / 3) };
+    let cropped = img.crop_imm((w - cw) / 2, (h - ch) / 4, cw, ch);
+    let small = if cw > 300 { cropped.resize_exact(300, 400, FilterType::Lanczos3) } else { cropped };
     let mut out = std::io::Cursor::new(Vec::new());
     small.write_to(&mut out, ImageOutputFormat::Jpeg(85)).context("JPEG encode")?;
     Ok(out.into_inner())
@@ -98,7 +105,7 @@ pub fn build(staff: &Staff, photo_jpeg: Option<&[u8]>, verify_url: &str) -> Resu
 
     // Logo at the top
     let logo = printpdf::image_crate::load_from_memory(LOGO_PNG).context("logo decode")?;
-    let logo_w = 30.0;
+    let logo_w = 26.0;
     let logo_h = logo_w * logo.height() as f32 / logo.width() as f32;
     let mut y = H_MM - 4.0 - logo_h;
     place_image(&layer, logo, (W_MM - logo_w) / 2.0, y, logo_w, logo_h);

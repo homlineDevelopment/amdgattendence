@@ -2,7 +2,8 @@
 //! and login throttling. Deleting a staff record is a soft delete: nothing is erased.
 //! IDs are never reused.
 
-use crate::model::{AuditRow, Attendance, Payment, Staff};
+use crate::model::{AuditRow, Attendance, Bonus, Payment, SalaryRate, Staff};
+use std::collections::HashMap;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
@@ -111,6 +112,27 @@ CREATE TABLE IF NOT EXISTS payments (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_payments_staff ON payments (staff_id, period);
+CREATE TABLE IF NOT EXISTS salary_rates (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id        TEXT NOT NULL,
+    effective_from  TEXT NOT NULL,              -- YYYY-MM-DD: the first day this pay per day applies
+    daily_rate      INTEGER NOT NULL,           -- pay per day present (whole units)
+    reason          TEXT NOT NULL DEFAULT '',
+    actor           TEXT NOT NULL DEFAULT '',   -- who set it
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rates_staff ON salary_rates (staff_id, effective_from);
+CREATE TABLE IF NOT EXISTS bonuses (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    staff_id    TEXT NOT NULL,
+    period      TEXT NOT NULL,                  -- YYYY-MM the bonus is for
+    amount      INTEGER NOT NULL,
+    awarded_on  TEXT NOT NULL,                  -- YYYY-MM-DD
+    reason      TEXT NOT NULL DEFAULT '',
+    actor       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bonuses_staff ON bonuses (staff_id, period);
 ";
 
 const COLS: &str = "id, photo_id, name, address, mobile, email, join_date, position, role, \
@@ -133,6 +155,7 @@ pub fn open(path: &str) -> Result<Connection> {
     add_column_if_missing(&conn, "staff", "session_version", "INTEGER NOT NULL DEFAULT 0")?;
     add_column_if_missing(&conn, "admins", "session_version", "INTEGER NOT NULL DEFAULT 0")?;
     crate::attendance::migrate(&conn)?;
+    backfill_rates(&conn)?;
     Ok(conn)
 }
 
@@ -476,5 +499,115 @@ pub fn payment_update(conn: &Connection, id: i64, amount: i64, paid_on: &str, no
         "UPDATE payments SET amount = ?2, paid_on = ?3, note = ?4 WHERE id = ?1",
         params![id, amount, paid_on, note],
     )?;
+    Ok(())
+}
+
+// ---------- salary rates and bonuses ----------
+
+fn rate_from_row(r: &Row) -> rusqlite::Result<SalaryRate> {
+    Ok(SalaryRate {
+        id: r.get(0)?,
+        staff_id: r.get(1)?,
+        effective_from: r.get(2)?,
+        daily_rate: r.get(3)?,
+        reason: r.get(4)?,
+        actor: r.get(5)?,
+        created_at: r.get(6)?,
+    })
+}
+
+const RATE_COLS: &str = "id, staff_id, effective_from, daily_rate, reason, actor, created_at";
+
+pub fn rate_insert(conn: &Connection, r: &SalaryRate) -> Result<()> {
+    conn.execute(
+        "INSERT INTO salary_rates (staff_id, effective_from, daily_rate, reason, actor, created_at) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![r.staff_id, r.effective_from, r.daily_rate, r.reason, r.actor, r.created_at],
+    )?;
+    Ok(())
+}
+
+/// One staff member's pay rates, oldest first (a later entry with the same date wins).
+pub fn rates_for_staff(conn: &Connection, staff_id: &str) -> Result<Vec<SalaryRate>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {RATE_COLS} FROM salary_rates WHERE staff_id = ?1 ORDER BY effective_from, id"
+    ))?;
+    let rows = stmt.query_map([staff_id], rate_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Everyone's pay rates, each list oldest first.
+pub fn all_rates(conn: &Connection) -> Result<HashMap<String, Vec<SalaryRate>>> {
+    let mut stmt = conn.prepare(&format!("SELECT {RATE_COLS} FROM salary_rates ORDER BY effective_from, id"))?;
+    let rows = stmt.query_map([], rate_from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut map: HashMap<String, Vec<SalaryRate>> = HashMap::new();
+    for r in rows {
+        map.entry(r.staff_id.clone()).or_default().push(r);
+    }
+    Ok(map)
+}
+
+/// The cached current pay rate on the staff record.
+pub fn set_daily_rate(conn: &Connection, id: &str, rate: i64, updated_at: &str) -> Result<()> {
+    conn.execute("UPDATE staff SET daily_rate = ?2, updated_at = ?3 WHERE id = ?1", params![id, rate, updated_at])?;
+    Ok(())
+}
+
+pub fn bonus_insert(conn: &Connection, b: &Bonus) -> Result<()> {
+    conn.execute(
+        "INSERT INTO bonuses (staff_id, period, amount, awarded_on, reason, actor, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+        params![b.staff_id, b.period, b.amount, b.awarded_on, b.reason, b.actor, b.created_at],
+    )?;
+    Ok(())
+}
+
+/// One staff member's bonuses, newest first.
+pub fn bonuses_for_staff(conn: &Connection, staff_id: &str) -> Result<Vec<Bonus>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, staff_id, period, amount, awarded_on, reason, actor, created_at FROM bonuses
+         WHERE staff_id = ?1 ORDER BY period DESC, id DESC",
+    )?;
+    let rows = stmt
+        .query_map([staff_id], |r| {
+            Ok(Bonus {
+                id: r.get(0)?,
+                staff_id: r.get(1)?,
+                period: r.get(2)?,
+                amount: r.get(3)?,
+                awarded_on: r.get(4)?,
+                reason: r.get(5)?,
+                actor: r.get(6)?,
+                created_at: r.get(7)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Bonus totals per staff member for a month ("2026-11") or a whole year ("2026").
+pub fn bonus_totals(conn: &Connection, period_prefix: &str) -> Result<HashMap<String, i64>> {
+    let mut stmt = conn.prepare("SELECT staff_id, SUM(amount) FROM bonuses WHERE period LIKE ?1 || '%' GROUP BY staff_id")?;
+    let rows = stmt
+        .query_map([period_prefix], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    Ok(rows)
+}
+
+/// Once, for databases from before pay rates had a history: one starting rate per person,
+/// effective from the day they joined, equal to the rate they have now.
+fn backfill_rates(conn: &Connection) -> Result<()> {
+    let done: Option<i64> = conn
+        .query_row("SELECT value FROM counters WHERE name = 'salary_rates_backfilled'", [], |r| r.get(0))
+        .optional()?;
+    if done.is_some() {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO salary_rates (staff_id, effective_from, daily_rate, reason, actor, created_at)
+         SELECT id, join_date, daily_rate, 'Starting rate', 'system', ?1 FROM staff
+         WHERE id NOT IN (SELECT staff_id FROM salary_rates)",
+        [&now],
+    )?;
+    conn.execute("INSERT INTO counters (name, value) VALUES ('salary_rates_backfilled', 1)", [])?;
     Ok(())
 }

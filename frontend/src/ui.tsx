@@ -84,7 +84,10 @@ export function Shell({
     <>
       <header className="top">
         <Link to="/" className="brand">
-          AMDG Staff &amp; Intern Portal
+          <img className="brand-logo" src="/amdg-logo.png" alt="AMDG Group" />
+          <span className="brand-name">
+            Staff &amp; Intern Portal
+          </span>
         </Link>
         {admin && (
           <nav className="nav">
@@ -92,6 +95,8 @@ export function Shell({
             <Link to="/attendance">Take attendance</Link>
             <Link to="/reports/attendance">Attendance reports</Link>
             <Link to="/payments">Payments</Link>
+            <Link to="/salary">Salary &amp; bonus</Link>
+            <Link to="/departments">Departments</Link>
           </nav>
         )}
         {email && (

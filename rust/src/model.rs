@@ -138,8 +138,63 @@ pub struct PayRow {
     pub daily_rate: i64,
     pub days_present: u32,
     pub earned: i64,
+    pub bonus: i64,
     pub paid: i64,
-    pub balance: i64,
+    pub balance: i64, // earned + bonus - paid
+}
+
+/// One pay-per-day rate and the day it starts to apply.
+#[derive(Clone, Debug, Serialize)]
+pub struct SalaryRate {
+    pub id: i64,
+    pub staff_id: String,
+    pub effective_from: String, // YYYY-MM-DD
+    pub daily_rate: i64,
+    pub reason: String,
+    pub actor: String,
+    pub created_at: String,
+}
+
+/// A bonus for one month, added to what the person is owed.
+#[derive(Clone, Serialize)]
+pub struct Bonus {
+    pub id: i64,
+    pub staff_id: String,
+    pub period: String, // YYYY-MM
+    pub amount: i64,
+    pub awarded_on: String,
+    pub reason: String,
+    pub actor: String,
+    pub created_at: String,
+}
+
+/// Everything about one person's pay: the rate now, every rate (newest first) and every bonus.
+#[derive(Serialize)]
+pub struct SalaryDetail {
+    pub staff_id: String,
+    pub current_rate: i64,
+    pub rates: Vec<SalaryRate>,
+    pub bonuses: Vec<Bonus>,
+}
+
+/// One line of the salary overview page.
+#[derive(Serialize)]
+pub struct SalaryRow {
+    pub id: String,
+    pub name: String,
+    pub position: String,
+    pub department: String,
+    pub status: String,
+    pub daily_rate: i64,
+    pub bonus_year: i64, // bonuses for the current year
+}
+
+/// One department with its headcount (deleted records are not counted).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct DepartmentRow {
+    pub name: String, // "" = no department
+    pub active: u32,
+    pub total: u32,
 }
 
 /// One entry of the audit log, shown in a staff member's history.
@@ -428,7 +483,6 @@ pub async fn save(st: &AppState, f: StaffForm, actor: &str) -> Result<Saved> {
         s.role = f.role.trim().to_string();
         s.department = f.department.trim().to_string();
         s.notes = f.notes.trim().to_string();
-        s.daily_rate = f.daily_rate;
     };
 
     let id = if !f.id.is_empty() {
@@ -437,6 +491,7 @@ pub async fn save(st: &AppState, f: StaffForm, actor: &str) -> Result<Saved> {
             bail!("This record is deleted. Restore it before changing it.");
         }
         let before = snapshot(&cur);
+        let rate_before = cur.daily_rate;
         let email_changed = !cur.email.eq_ignore_ascii_case(&email);
         apply(&mut cur);
         if let Some(h) = &new_hash {
@@ -453,6 +508,10 @@ pub async fn save(st: &AppState, f: StaffForm, actor: &str) -> Result<Saved> {
             db::update(c, &cur)?;
             db::audit_put(c, actor, "update", &cur.id, reason, &before, &after)
         })?;
+        // A changed pay rate goes through the rate history, so it is never lost.
+        if f.daily_rate != rate_before {
+            set_salary(st, &f.id, &attendance::today_ist(), f.daily_rate, "Edited in staff form", actor).await?;
+        }
         f.id.clone()
     } else {
         let ts = now();
@@ -464,10 +523,22 @@ pub async fn save(st: &AppState, f: StaffForm, actor: &str) -> Result<Saved> {
             ..Default::default()
         };
         apply(&mut s);
+        s.daily_rate = f.daily_rate;
+        let (join, rate) = (s.join_date.clone(), s.daily_rate);
         with_db(st, |c| {
             let new_id = db::insert_new(c, s)?;
             let after = db::get(c, &new_id)?.map(|x| snapshot(&x)).unwrap_or_default();
             db::audit_put(c, actor, "create", &new_id, "", "", &after)?;
+            let first = SalaryRate {
+                id: 0,
+                staff_id: new_id.clone(),
+                effective_from: join,
+                daily_rate: rate,
+                reason: "Starting rate".into(),
+                actor: actor.into(),
+                created_at: now(),
+            };
+            db::rate_insert(c, &first)?;
             Ok(new_id)
         })?
     };
@@ -653,7 +724,8 @@ fn valid_period(period: &str) -> bool {
     period.len() == 7 && NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d").is_ok()
 }
 
-/// Payment report for one month: days present, earned (days x rate), paid, and balance.
+/// Payment report for one month: days present, earned (each day at the rate in force that day), bonus, paid, and
+/// balance (earned + bonus - paid).
 /// Days present are the distinct days with at least one attendance session. Deleted records are left out.
 pub async fn payment_report(st: &AppState, period: &str, f: &Filters) -> Result<Vec<PayRow>> {
     if !valid_period(period) {
@@ -663,7 +735,9 @@ pub async fn payment_report(st: &AppState, period: &str, f: &Filters) -> Result<
     let from = ymd(y, m, 1)?;
     let next = if m == 12 { ymd(y + 1, 1, 1)? } else { ymd(y, m + 1, 1)? };
     let to = next.pred_opt().ok_or_else(|| anyhow!("Invalid month."))?;
-    let days = with_db(st, |c| attendance::present_days(c, &from.to_string(), &to.to_string()))?;
+    let dates = with_db(st, |c| attendance::present_dates(c, &from.to_string(), &to.to_string()))?;
+    let rates = with_db(st, |c| db::all_rates(c))?;
+    let bonuses = with_db(st, |c| db::bonus_totals(c, period))?;
     let payments = with_db(st, |c| db::payments_in_period(c, period))?;
 
     let mut paid: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
@@ -673,8 +747,10 @@ pub async fn payment_report(st: &AppState, period: &str, f: &Filters) -> Result<
 
     let mut out = Vec::new();
     for s in all(st).await?.into_iter().filter(|s| s.deleted_at.is_empty() && matches(s, f)) {
-        let days_present = days.get(&s.id).copied().unwrap_or(0);
-        let earned = days_present as i64 * s.daily_rate;
+        let days_list: &[String] = dates.get(&s.id).map(|v| v.as_slice()).unwrap_or(&[]);
+        let days_present = days_list.len() as u32;
+        let earned = earned_for(rates.get(&s.id).map(|v| v.as_slice()).unwrap_or(&[]), days_list, s.daily_rate);
+        let bonus = bonuses.get(&s.id).copied().unwrap_or(0);
         let paid_amt = paid.get(&s.id).copied().unwrap_or(0);
         out.push(PayRow {
             id: s.id,
@@ -685,8 +761,9 @@ pub async fn payment_report(st: &AppState, period: &str, f: &Filters) -> Result<
             daily_rate: s.daily_rate,
             days_present,
             earned,
+            bonus,
             paid: paid_amt,
-            balance: earned - paid_amt,
+            balance: earned + bonus - paid_amt,
         });
     }
     Ok(out)
@@ -765,6 +842,208 @@ pub fn payments_for_staff(st: &AppState, staff_id: &str) -> Result<Vec<Payment>>
     with_db(st, |c| db::payments_for_staff(c, staff_id))
 }
 
+// ---------- salary, bonus and departments ----------
+
+/// The pay per day in force on `date`: the latest rate that starts on or before it. A day before the first rate
+/// uses the first rate. With no rates at all, `fallback`. `rates` must be oldest first.
+pub fn rate_on(rates: &[SalaryRate], date: &str, fallback: i64) -> i64 {
+    rates
+        .iter()
+        .rev()
+        .find(|r| r.effective_from.as_str() <= date)
+        .or_else(|| rates.first())
+        .map(|r| r.daily_rate)
+        .unwrap_or(fallback)
+}
+
+/// What the given present days earn, each at the rate in force on that day.
+pub fn earned_for(rates: &[SalaryRate], dates: &[String], fallback: i64) -> i64 {
+    dates.iter().map(|d| rate_on(rates, d, fallback)).sum()
+}
+
+/// Changes a person's pay per day from `effective_from`. Earlier days keep the old rate. The change and the
+/// reason go to the audit log.
+pub async fn set_salary(st: &AppState, staff_id: &str, effective_from: &str, rate: i64, reason: &str, actor: &str) -> Result<()> {
+    let staff = find(st, staff_id).await?;
+    if !staff.deleted_at.is_empty() {
+        bail!("This record is deleted, so its salary cannot be changed.");
+    }
+    if !is_date(effective_from) {
+        bail!("Enter the date the new salary starts.");
+    }
+    if rate < 0 {
+        bail!("Salary cannot be negative.");
+    }
+    let reason = reason.trim();
+    if reason.is_empty() {
+        bail!("Give a reason for the change.");
+    }
+    let today = attendance::today_ist();
+    with_db(st, |c| {
+        let before = serde_json::json!({ "daily_rate": staff.daily_rate }).to_string();
+        db::rate_insert(
+            c,
+            &SalaryRate {
+                id: 0,
+                staff_id: staff_id.to_string(),
+                effective_from: effective_from.to_string(),
+                daily_rate: rate,
+                reason: reason.to_string(),
+                actor: actor.to_string(),
+                created_at: now(),
+            },
+        )?;
+        let rates = db::rates_for_staff(c, staff_id)?;
+        let current = rate_on(&rates, &today, rate);
+        db::set_daily_rate(c, staff_id, current, &now())?;
+        let after = serde_json::json!({ "daily_rate": current, "new_rate": rate, "effective_from": effective_from }).to_string();
+        db::audit_put(c, actor, "salary", staff_id, reason, &before, &after)
+    })
+}
+
+/// Records a bonus for one month. It is added to what the person is owed in that month's payment report.
+pub async fn add_bonus(st: &AppState, staff_id: &str, period: &str, amount: i64, awarded_on: &str, reason: &str, actor: &str) -> Result<()> {
+    let staff = find(st, staff_id).await?;
+    if !staff.deleted_at.is_empty() {
+        bail!("This record is deleted, so no bonus can be added.");
+    }
+    if !valid_period(period) {
+        bail!("Period must be a month like 2026-12.");
+    }
+    if amount <= 0 {
+        bail!("Amount must be more than zero.");
+    }
+    if !is_date(awarded_on) {
+        bail!("Enter the date the bonus is given.");
+    }
+    let reason = reason.trim();
+    if reason.is_empty() {
+        bail!("Give a reason for the bonus.");
+    }
+    let bonus = Bonus {
+        id: 0,
+        staff_id: staff_id.to_string(),
+        period: period.to_string(),
+        amount,
+        awarded_on: awarded_on.to_string(),
+        reason: reason.to_string(),
+        actor: actor.to_string(),
+        created_at: now(),
+    };
+    let after = serde_json::json!({ "period": period, "amount": amount, "awarded_on": awarded_on }).to_string();
+    with_db(st, |c| {
+        db::bonus_insert(c, &bonus)?;
+        db::audit_put(c, actor, "bonus", staff_id, reason, "", &after)
+    })
+}
+
+pub async fn salary_detail(st: &AppState, staff_id: &str) -> Result<SalaryDetail> {
+    let staff = find(st, staff_id).await?;
+    let (mut rates, bonuses) = with_db(st, |c| Ok((db::rates_for_staff(c, staff_id)?, db::bonuses_for_staff(c, staff_id)?)))?;
+    rates.reverse(); // newest first for display
+    Ok(SalaryDetail { staff_id: staff.id, current_rate: staff.daily_rate, rates, bonuses })
+}
+
+/// Every live record with its pay rate and this year's bonuses, for the salary overview page.
+pub async fn salary_overview(st: &AppState) -> Result<Vec<SalaryRow>> {
+    let year = attendance::today_ist()[0..4].to_string();
+    let bonus = with_db(st, |c| db::bonus_totals(c, &year))?;
+    Ok(all(st)
+        .await?
+        .into_iter()
+        .filter(|s| s.deleted_at.is_empty())
+        .map(|s| SalaryRow {
+            bonus_year: bonus.get(&s.id).copied().unwrap_or(0),
+            id: s.id,
+            name: s.name,
+            position: s.position,
+            department: s.department,
+            status: s.status,
+            daily_rate: s.daily_rate,
+        })
+        .collect())
+}
+
+/// Departments with headcounts. Names that differ only in capital letters count as one.
+pub fn group_departments(staff: &[Staff]) -> Vec<DepartmentRow> {
+    let mut out: Vec<DepartmentRow> = Vec::new();
+    for s in staff.iter().filter(|s| s.deleted_at.is_empty()) {
+        let name = s.department.trim();
+        let active = u32::from(s.status == "Active");
+        match out.iter_mut().find(|d| d.name.eq_ignore_ascii_case(name)) {
+            Some(d) => {
+                d.total += 1;
+                d.active += active;
+            }
+            None => out.push(DepartmentRow { name: name.to_string(), active, total: 1 }),
+        }
+    }
+    out.sort_by_key(|d| d.name.to_lowercase());
+    out
+}
+
+pub async fn departments(st: &AppState) -> Result<Vec<DepartmentRow>> {
+    Ok(group_departments(&all(st).await?))
+}
+
+/// Gives these people a department, logs each change, and refreshes their ID cards (the card shows the department).
+async fn change_department(st: &AppState, targets: Vec<Staff>, dept: &str, actor: &str, reason: &str) -> Result<usize> {
+    let changed: Vec<String> = with_db(st, |c| {
+        let mut ids = Vec::new();
+        for mut s in targets {
+            if s.department == dept {
+                continue;
+            }
+            let before = snapshot(&s);
+            s.department = dept.to_string();
+            s.updated_at = now();
+            db::update(c, &s)?;
+            db::audit_put(c, actor, "department", &s.id, reason, &before, &snapshot(&s))?;
+            ids.push(s.id.clone());
+        }
+        Ok(ids)
+    })?;
+    for id in &changed {
+        let _ = issue_card(st, id).await; // a card problem must not undo the change
+    }
+    Ok(changed.len())
+}
+
+/// Renames a department for everyone in it. Returns how many people changed.
+pub async fn rename_department(st: &AppState, from: &str, to: &str, actor: &str) -> Result<usize> {
+    let to = to.trim();
+    if to.is_empty() {
+        bail!("Enter the new department name.");
+    }
+    let from = from.trim();
+    let targets: Vec<Staff> =
+        all(st).await?.into_iter().filter(|s| s.deleted_at.is_empty() && s.department.trim().eq_ignore_ascii_case(from)).collect();
+    if targets.is_empty() {
+        bail!("Nobody is in that department.");
+    }
+    change_department(st, targets, to, actor, "department renamed").await
+}
+
+/// Moves the chosen people to a department. Returns how many people changed.
+pub async fn move_staff(st: &AppState, ids: &[String], department: &str, actor: &str) -> Result<usize> {
+    let department = department.trim();
+    if department.is_empty() {
+        bail!("Choose or enter a department.");
+    }
+    if ids.is_empty() {
+        bail!("Choose at least one person.");
+    }
+    let mut targets = Vec::new();
+    for id in ids {
+        let s = find(st, id).await?;
+        if !s.deleted_at.is_empty() {
+            bail!("{} is deleted, so cannot be moved.", s.name);
+        }
+        targets.push(s);
+    }
+    change_department(st, targets, department, actor, "moved to another department").await
+}
+
 /// Builds CSV text (with a UTF-8 byte-order mark, so Excel reads the names correctly).
 pub fn to_csv(rows: &[Vec<String>]) -> String {
     let mut out = String::from("\u{feff}");
@@ -801,5 +1080,83 @@ mod tests {
     #[test]
     fn random_passwords_differ() {
         assert_ne!(random_password(), random_password());
+    }
+}
+
+#[cfg(test)]
+mod pay_tests {
+    use super::*;
+
+    fn rate(id: i64, from: &str, daily: i64) -> SalaryRate {
+        SalaryRate {
+            id,
+            staff_id: "AMDG-0001".into(),
+            effective_from: from.into(),
+            daily_rate: daily,
+            reason: String::new(),
+            actor: String::new(),
+            created_at: String::new(),
+        }
+    }
+
+    fn person(id: &str, dept: &str, status: &str, deleted: bool) -> Staff {
+        Staff {
+            id: id.into(),
+            department: dept.into(),
+            status: status.into(),
+            deleted_at: if deleted { "2026-01-01".into() } else { String::new() },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rate_on_uses_the_latest_rate_that_has_started() {
+        let rates = vec![rate(1, "2026-01-01", 1000), rate(2, "2026-11-15", 1200)];
+        assert_eq!(rate_on(&rates, "2026-11-14", 0), 1000);
+        assert_eq!(rate_on(&rates, "2026-11-15", 0), 1200);
+        assert_eq!(rate_on(&rates, "2027-01-01", 0), 1200);
+    }
+
+    #[test]
+    fn rate_on_before_the_first_rate_uses_the_first_and_no_rates_use_the_fallback() {
+        let rates = vec![rate(1, "2026-03-01", 900)];
+        assert_eq!(rate_on(&rates, "2026-01-01", 5), 900);
+        assert_eq!(rate_on(&[], "2026-01-01", 5), 5);
+    }
+
+    #[test]
+    fn a_later_entry_for_the_same_date_wins() {
+        let rates = vec![rate(1, "2026-02-01", 800), rate(2, "2026-02-01", 850)];
+        assert_eq!(rate_on(&rates, "2026-02-10", 0), 850);
+    }
+
+    #[test]
+    fn earned_uses_the_rate_of_each_day_so_old_months_do_not_change() {
+        let rates = vec![rate(1, "2026-01-01", 1000), rate(2, "2026-11-15", 1200)];
+        let days: Vec<String> = ["2026-11-13", "2026-11-14", "2026-11-15", "2026-11-16"].iter().map(|d| d.to_string()).collect();
+        assert_eq!(earned_for(&rates, &days, 0), 1000 + 1000 + 1200 + 1200);
+        // A month wholly before the change is unaffected by it.
+        let october: Vec<String> = vec!["2026-10-01".into(), "2026-10-02".into()];
+        assert_eq!(earned_for(&rates, &october, 0), 2000);
+    }
+
+    #[test]
+    fn departments_are_grouped_ignoring_case_and_skip_deleted_records() {
+        let staff = vec![
+            person("1", "Finance", "Active", false),
+            person("2", "finance", "Exited", false),
+            person("3", "Operations", "Active", false),
+            person("4", "Operations", "Active", true),
+            person("5", "", "Active", false),
+        ];
+        let d = group_departments(&staff);
+        assert_eq!(
+            d,
+            vec![
+                DepartmentRow { name: "".into(), active: 1, total: 1 },
+                DepartmentRow { name: "Finance".into(), active: 1, total: 2 },
+                DepartmentRow { name: "Operations".into(), active: 1, total: 1 },
+            ]
+        );
     }
 }

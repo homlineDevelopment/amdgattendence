@@ -116,6 +116,12 @@ async fn main() -> Result<()> {
         .route("/api/payments/report", get(api::payment_report))
         .route("/api/payments/report.csv", get(api::payment_report_csv))
         .route("/api/payments/staff/:id", get(api::payments_for_staff))
+        .route("/api/staff/:id/salary", get(api::salary_get).post(api::salary_set))
+        .route("/api/staff/:id/bonus", post(api::bonus_add))
+        .route("/api/salary/overview", get(api::salary_overview))
+        .route("/api/departments", get(api::departments_list))
+        .route("/api/departments/rename", post(api::department_rename))
+        .route("/api/departments/move", post(api::department_move))
         .fallback_service(spa)
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state);

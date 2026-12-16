@@ -111,7 +111,9 @@ export interface PayRow {
   daily_rate: number;
   days_present: number;
   earned: number;
+  bonus: number;
   paid: number;
+  /** earned + bonus - paid */
   balance: number;
 }
 
@@ -155,4 +157,53 @@ export interface ReportFilters {
   department: string;
   status: string;
   q: string;
+}
+
+/** One pay-per-day rate and the day it starts. */
+export interface SalaryRate {
+  id: number;
+  staff_id: string;
+  effective_from: string;
+  daily_rate: number;
+  reason: string;
+  actor: string;
+  created_at: string;
+}
+
+/** A bonus for one month, added to what the person is owed. */
+export interface Bonus {
+  id: number;
+  staff_id: string;
+  period: string;
+  amount: number;
+  awarded_on: string;
+  reason: string;
+  actor: string;
+  created_at: string;
+}
+
+export interface SalaryDetail {
+  staff_id: string;
+  current_rate: number;
+  /** newest first */
+  rates: SalaryRate[];
+  bonuses: Bonus[];
+}
+
+export interface SalaryRow {
+  id: string;
+  name: string;
+  position: string;
+  department: string;
+  status: string;
+  daily_rate: number;
+  /** bonuses given for the current year */
+  bonus_year: number;
+}
+
+export interface DepartmentRow {
+  /** "" = no department */
+  name: string;
+  active: number;
+  total: number;
 }

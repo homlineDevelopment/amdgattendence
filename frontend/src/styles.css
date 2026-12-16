@@ -1,13 +1,17 @@
-/* AMDG staff portal: a quiet admin console. Navy brand, neutral surfaces, one accent. */
+/* AMDG staff portal: a quiet admin console in the AMDG logo colours.
+   Amber (the logo's orange) is the one accent, charcoal is text, grey is the logo's grey. */
 :root {
-  --navy: #1f3a5f;
-  --navy-deep: #172c49;
-  --accent: #2f6fb3;
-  --ink: #1d2430;
-  --muted: #5b6573;
-  --line: #e3e7ee;
+  --amber: #f9a61a;
+  --amber-deep: #d98a00;
+  --amber-soft: #fff4dc;
+  --grey: #a7a9ac;
+  --charcoal: #2e3033;
+  --accent: #d98a00;
+  --ink: #26282b;
+  --muted: #66696e;
+  --line: #e4e5e7;
   --surface: #ffffff;
-  --page: #f4f6fa;
+  --page: #f6f6f7;
   --ok-bg: #e6f6ec;
   --ok-ink: #17603a;
   --err-bg: #fde8e7;
@@ -37,25 +41,46 @@ header.top {
   position: sticky;
   top: 0;
   z-index: 10;
-  background: var(--navy);
-  color: #fff;
-  padding: 10px 24px;
+  background: #fff;
+  color: var(--charcoal);
+  border-bottom: 3px solid var(--amber);
+  padding: 8px 24px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 2px 8px rgba(16, 24, 40, 0.06);
 }
 header.top a {
-  color: #fff;
+  color: var(--charcoal);
 }
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   text-decoration: none;
   font-weight: 700;
   font-size: 16px;
   letter-spacing: 0.01em;
-  padding: 4px 0;
+  padding: 2px 0;
+}
+.brand-logo {
+  height: 38px;
+  width: auto;
+  display: block;
+}
+.brand-name {
+  color: var(--charcoal);
+  padding-left: 12px;
+  border-left: 2px solid var(--grey);
+  line-height: 1.2;
+}
+.login-logo {
+  display: block;
+  height: 72px;
+  width: auto;
+  margin: 0 auto 14px;
 }
 .nav {
   display: flex;
@@ -70,12 +95,13 @@ header.top a {
   transition: background 0.15s, opacity 0.15s;
 }
 .nav a:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--amber-soft);
   opacity: 1;
 }
 .nav a[aria-current="page"],
 .nav a.active {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--amber);
+  color: var(--charcoal);
   opacity: 1;
 }
 .who {
@@ -100,7 +126,7 @@ main {
 .card h2 {
   margin: 0 0 12px;
   font-size: 20px;
-  color: var(--navy-deep);
+  color: var(--charcoal);
 }
 .card h3 {
   margin: 0 0 10px;
@@ -138,7 +164,7 @@ main {
 .hint {
   font-size: 13px;
   color: var(--muted);
-  background: #f5f8fc;
+  background: #fafafa;
   border-left: 3px solid var(--accent);
   padding: 8px 12px;
   border-radius: 4px;
@@ -166,7 +192,7 @@ td {
   vertical-align: middle;
 }
 thead th {
-  background: #f7f9fc;
+  background: #f7f7f8;
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
@@ -197,7 +223,7 @@ td.cell {
 }
 tfoot th,
 tr.total th {
-  background: #f7f9fc;
+  background: #f7f7f8;
   color: var(--ink);
   text-transform: none;
   letter-spacing: 0;
@@ -207,14 +233,14 @@ tr.clickable {
   cursor: pointer;
 }
 tr.clickable:hover td {
-  background: #f5f8fc;
+  background: #fafafa;
 }
 
 /* ---------- buttons and inputs ---------- */
 button,
 .button {
-  background: var(--navy);
-  color: #fff;
+  background: var(--amber);
+  color: var(--charcoal);
   border: 1px solid transparent;
   border-radius: 7px;
   padding: 8px 14px;
@@ -230,7 +256,7 @@ button,
 }
 button:hover,
 .button:hover {
-  background: var(--navy-deep);
+  background: var(--amber-deep);
 }
 button:focus-visible,
 .button:focus-visible,
@@ -239,7 +265,7 @@ select:focus-visible,
 textarea:focus-visible,
 .nav a:focus-visible,
 .brand:focus-visible {
-  outline: 3px solid rgba(47, 111, 179, 0.35);
+  outline: 3px solid rgba(249, 166, 26, 0.45);
   outline-offset: 2px;
 }
 button:disabled {
@@ -248,13 +274,13 @@ button:disabled {
 }
 button.secondary,
 .button.secondary {
-  background: #eef2f7;
+  background: #efeff1;
   color: var(--ink);
   border-color: var(--line);
 }
 button.secondary:hover,
 .button.secondary:hover {
-  background: #e2e8f1;
+  background: #e2e3e6;
 }
 button.danger {
   background: #b42318;
@@ -267,7 +293,7 @@ select,
 textarea {
   width: 100%;
   padding: 8px 10px;
-  border: 1px solid #cdd5e1;
+  border: 1px solid #cfd0d3;
   border-radius: 7px;
   font: inherit;
   background: #fff;
@@ -282,7 +308,7 @@ label {
   display: block;
   font-size: 13px;
   font-weight: 500;
-  color: #3c4656;
+  color: #3a3c40;
 }
 
 /* ---------- badges and messages ---------- */
@@ -292,8 +318,8 @@ label {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  background: #e5e9f0;
-  color: #3c4656;
+  background: #ececee;
+  color: #3a3c40;
   white-space: nowrap;
 }
 .badge-Active {
@@ -329,10 +355,10 @@ label {
 /* ---------- photos and cards ---------- */
 .photo {
   width: 120px;
-  height: 140px;
+  aspect-ratio: 3 / 4; /* portrait photos are 3:4 */
   object-fit: cover;
   border-radius: 8px;
-  background: #e4e9f1;
+  background: #ececee;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -372,7 +398,7 @@ label {
   max-width: 420px;
   aspect-ratio: 4 / 3;
   object-fit: cover;
-  background: #0d1420;
+  background: #26282b;
   border-radius: 8px;
   border: 1px solid var(--line);
 }
@@ -407,7 +433,7 @@ label {
   gap: 8px;
   flex-wrap: wrap;
   align-items: flex-end;
-  background: #f5f8fc;
+  background: #fafafa;
   padding: 10px;
   border-radius: 7px;
   border: 1px solid var(--line);
@@ -506,9 +532,9 @@ label {
   width: 100%;
   max-width: 320px;
   aspect-ratio: 1;
-  border: 2px solid #1f3a5f;
+  border: 2px solid var(--amber);
   border-radius: 12px;
-  background: #0f1d2e;
+  background: #26282b;
   overflow: hidden;
   animation: scan-float 3.2s ease-in-out infinite;
 }

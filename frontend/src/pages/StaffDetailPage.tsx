@@ -1,8 +1,8 @@
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
-import { errorText, Flash, InfoTable, money, PhotoOf, useLocationState, type Notice } from "../ui";
-import type { AuditRow, Payment, Staff } from "../types";
+import { clockIst, daysAgoLocal, errorText, Flash, hm, InfoTable, money, PhotoOf, todayLocal, useLocationState, type Notice } from "../ui";
+import type { AuditRow, Payment, SessionRow, Staff } from "../types";
 
 type ActionResult = { card_error?: string | null; ok?: boolean } | undefined;
 
@@ -22,6 +22,9 @@ const ACTION_LABELS: Record<string, string> = {
   password: "Password changed",
   payment: "Payment recorded",
   payment_correction: "Payment corrected",
+  salary: "Salary changed",
+  bonus: "Bonus added",
+  department: "Department changed",
 };
 
 function when(iso: string): string {
@@ -35,6 +38,7 @@ export function StaffDetailPage() {
   const [staff, setStaff] = useState<Staff | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [history, setHistory] = useState<AuditRow[]>([]);
+  const [sessions, setSessions] = useState<SessionRow[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(init.notice ?? null);
   const [shownPassword, setShownPassword] = useState<string | null>(init.password ?? null);
@@ -46,10 +50,16 @@ export function StaffDetailPage() {
   const [busy, setBusy] = useState(false);
 
   const reload = useCallback(async () => {
-    const [s, p, h] = await Promise.all([api.getStaff(id), api.paymentsForStaff(id), api.staffHistory(id)]);
+    const [s, p, h, a] = await Promise.all([
+      api.getStaff(id),
+      api.paymentsForStaff(id),
+      api.staffHistory(id),
+      api.myHistory(id, daysAgoLocal(30), todayLocal()).catch(() => [] as SessionRow[]),
+    ]);
     setStaff(s);
     setPayments(p);
     setHistory(h);
+    setSessions([...a].sort((x, y) => y.login_at.localeCompare(x.login_at)));
   }, [id]);
 
   useEffect(() => {
@@ -181,6 +191,15 @@ export function StaffDetailPage() {
           <Link className="button secondary" to={`/staff/${staff.id}/edit`}>
             Edit details
           </Link>
+          <Link className="button secondary" to={`/staff/${staff.id}/attendance`}>
+            Attendance report
+          </Link>
+          <Link className="button secondary" to={`/staff/${staff.id}/salary`}>
+            Salary &amp; bonus
+          </Link>
+          <Link className="button secondary" to={`/departments?staff=${encodeURIComponent(staff.id)}`}>
+            Change department
+          </Link>
           <button
             disabled={busy || deleted || staff.status !== "Active"}
             onClick={() => act(() => api.regenerateCard(id), "ID card regenerated.")}
@@ -246,6 +265,42 @@ export function StaffDetailPage() {
             )}
           </>
         )}
+      </div>
+
+      <div className="card table-wrap">
+        <h4>Attendance (last 30 days)</h4>
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Check-in (IST)</th>
+              <th>Check-out (IST)</th>
+              <th className="num">Time</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sessions.length === 0 && (
+              <tr>
+                <td colSpan={4} className="muted">
+                  No check-ins in the last 30 days.
+                </td>
+              </tr>
+            )}
+            {sessions.slice(0, 10).map((r) => (
+              <tr key={r.id}>
+                <td>{r.date}</td>
+                <td>{clockIst(r.login_at)}</td>
+                <td>{r.open ? (r.incomplete ? "Missing check-out" : "Still in") : clockIst(r.logout_at)}</td>
+                <td className="num">{r.minutes === null ? "—" : hm(r.minutes)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p>
+          <Link className="button secondary" to={`/staff/${staff.id}/attendance`}>
+            Full attendance report &rarr;
+          </Link>
+        </p>
       </div>
 
       <div className="card table-wrap">

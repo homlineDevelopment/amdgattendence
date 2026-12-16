@@ -12,6 +12,10 @@ import { VerifyPage } from "./pages/VerifyPage";
 import { TakeAttendance } from "./pages/TakeAttendance";
 import { AttendanceReport } from "./pages/AttendanceReport";
 import { PaymentsPage } from "./pages/PaymentsPage";
+import { StaffAttendancePage } from "./pages/StaffAttendancePage";
+import { StaffSalaryPage } from "./pages/StaffSalaryPage";
+import { SalaryOverviewPage } from "./pages/SalaryOverviewPage";
+import { DepartmentsPage } from "./pages/DepartmentsPage";
 
 export default function App() {
   return (
@@ -88,9 +92,13 @@ function Portal() {
         <Route path="/staff/new" element={<StaffFormPage />} />
         <Route path="/staff/:id" element={<StaffDetailPage />} />
         <Route path="/staff/:id/edit" element={<StaffFormPage />} />
+        <Route path="/staff/:id/attendance" element={<StaffAttendancePage />} />
+        <Route path="/staff/:id/salary" element={<StaffSalaryPage />} />
         <Route path="/attendance" element={<TakeAttendance />} />
         <Route path="/reports/attendance" element={<AttendanceReport />} />
         <Route path="/payments" element={<PaymentsPage />} />
+        <Route path="/salary" element={<SalaryOverviewPage />} />
+        <Route path="/departments" element={<DepartmentsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Shell>

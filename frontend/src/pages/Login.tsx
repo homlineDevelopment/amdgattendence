@@ -25,6 +25,7 @@ export function Login({ onSignedIn }: { onSignedIn: () => void }) {
   return (
     <Shell>
       <div className="card narrow">
+        <img className="login-logo" src="/amdg-logo.png" alt="AMDG Group" />
         <h2>Sign in</h2>
         {error && <div className="msg err">{error}</div>}
         <form onSubmit={submit}>

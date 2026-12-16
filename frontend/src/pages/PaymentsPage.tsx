@@ -69,8 +69,8 @@ export function PaymentsPage() {
   }
 
   const totals = rows?.reduce(
-    (t, r) => ({ earned: t.earned + r.earned, paid: t.paid + r.paid, balance: t.balance + r.balance }),
-    { earned: 0, paid: 0, balance: 0 },
+    (t, r) => ({ earned: t.earned + r.earned, bonus: t.bonus + r.bonus, paid: t.paid + r.paid, balance: t.balance + r.balance }),
+    { earned: 0, bonus: 0, paid: 0, balance: 0 },
   );
 
   return (
@@ -131,7 +131,8 @@ export function PaymentsPage() {
           </a>
         </div>
         <p className="muted">
-          Earned = days present in the month x daily pay rate. Balance = earned minus payments recorded for this month.
+          Earned = each day present at the pay rate in force that day. Bonus = bonuses given for the month. Balance =
+          earned + bonus minus payments recorded for this month.
         </p>
       </div>
 
@@ -150,6 +151,7 @@ export function PaymentsPage() {
                 <th className="num">Rate / day</th>
                 <th className="num">Days</th>
                 <th className="num">Earned</th>
+                <th className="num">Bonus</th>
                 <th className="num">Paid</th>
                 <th className="num">Balance</th>
                 <th />
@@ -164,6 +166,7 @@ export function PaymentsPage() {
                   <td className="num">{money(r.daily_rate)}</td>
                   <td className="num">{r.days_present}</td>
                   <td className="num">{money(r.earned)}</td>
+                  <td className="num">{money(r.bonus)}</td>
                   <td className="num">{money(r.paid)}</td>
                   <td className="num">
                     <strong>{money(r.balance)}</strong>
@@ -206,6 +209,7 @@ export function PaymentsPage() {
                 <tr>
                   <th colSpan={5}>Totals</th>
                   <th className="num">{money(totals.earned)}</th>
+                  <th className="num">{money(totals.bonus)}</th>
                   <th className="num">{money(totals.paid)}</th>
                   <th className="num">{money(totals.balance)}</th>
                   <th />

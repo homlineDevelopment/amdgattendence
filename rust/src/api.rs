@@ -628,7 +628,8 @@ pub async fn sessions_csv(State(st): State<Arc<AppState>>, headers: HeaderMap, Q
     require_admin(&st, &headers).await?;
     let (from, to) = range_or_default(&q.from, &q.to)?;
     let f = filters(&q.position, &q.department, &q.status, &q.q);
-    let rows = attendance::sessions_report(&st, &from, &to, None, &f).await?;
+    let only = if q.staff_id.is_empty() { None } else { Some(q.staff_id.as_str()) };
+    let rows = attendance::sessions_report(&st, &from, &to, only, &f).await?;
     let mut out: Vec<Vec<String>> = vec![["Staff ID", "Name", "Department", "Date", "Login (IST)", "Logout (IST)", "Minutes", "Open", "Incomplete"]
         .iter()
         .map(|s| s.to_string())
@@ -747,7 +748,7 @@ pub async fn payment_report(State(st): State<Arc<AppState>>, headers: HeaderMap,
 pub async fn payment_report_csv(State(st): State<Arc<AppState>>, headers: HeaderMap, Query(q): Query<ReportQuery>) -> ApiResult<Response> {
     require_admin(&st, &headers).await?;
     let rows = model::payment_report(&st, &q.period, &q.filters()).await?;
-    let mut out: Vec<Vec<String>> = vec![["ID", "Name", "Position", "Department", "Status", "Daily rate", "Days present", "Earned", "Paid", "Balance"]
+    let mut out: Vec<Vec<String>> = vec![["ID", "Name", "Position", "Department", "Status", "Daily rate", "Days present", "Earned", "Bonus", "Paid", "Balance"]
         .iter()
         .map(|s| s.to_string())
         .collect()];
@@ -761,6 +762,7 @@ pub async fn payment_report_csv(State(st): State<Arc<AppState>>, headers: Header
             r.daily_rate.to_string(),
             r.days_present.to_string(),
             r.earned.to_string(),
+            r.bonus.to_string(),
             r.paid.to_string(),
             r.balance.to_string(),
         ]);
@@ -815,4 +817,86 @@ pub async fn payments_for_staff(
         return Err(ApiError::new(StatusCode::FORBIDDEN, "Not allowed."));
     }
     Ok(Json(model::payments_for_staff(&st, &id)?))
+}
+
+// ---------- admin: salary, bonus and departments ----------
+
+pub async fn salary_get(State(st): State<Arc<AppState>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult<Json<model::SalaryDetail>> {
+    require_admin(&st, &headers).await?;
+    Ok(Json(model::salary_detail(&st, &id).await?))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SalaryForm {
+    pub effective_from: String,
+    pub daily_rate: i64,
+    pub reason: String,
+}
+
+pub async fn salary_set(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(f): Json<SalaryForm>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    model::set_salary(&st, &id, &f.effective_from, f.daily_rate, &f.reason, &me.email).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct BonusForm {
+    pub period: String,
+    pub amount: i64,
+    pub awarded_on: String,
+    pub reason: String,
+}
+
+pub async fn bonus_add(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(f): Json<BonusForm>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    model::add_bonus(&st, &id, &f.period, f.amount, &f.awarded_on, &f.reason, &me.email).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub async fn salary_overview(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Vec<model::SalaryRow>>> {
+    require_admin(&st, &headers).await?;
+    Ok(Json(model::salary_overview(&st).await?))
+}
+
+pub async fn departments_list(State(st): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult<Json<Vec<model::DepartmentRow>>> {
+    require_admin(&st, &headers).await?;
+    Ok(Json(model::departments(&st).await?))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct RenameDepartment {
+    pub from: String,
+    pub to: String,
+}
+
+pub async fn department_rename(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(f): Json<RenameDepartment>) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    let changed = model::rename_department(&st, &f.from, &f.to, &me.email).await?;
+    Ok(Json(json!({ "changed": changed })))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct MoveStaff {
+    pub staff_ids: Vec<String>,
+    pub department: String,
+}
+
+pub async fn department_move(State(st): State<Arc<AppState>>, headers: HeaderMap, Json(f): Json<MoveStaff>) -> ApiResult<Json<serde_json::Value>> {
+    let me = require_admin(&st, &headers).await?;
+    let changed = model::move_staff(&st, &f.staff_ids, &f.department, &me.email).await?;
+    Ok(Json(json!({ "changed": changed })))
 }
