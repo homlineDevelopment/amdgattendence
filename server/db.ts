@@ -1,5 +1,6 @@
 import postgres from "postgres";
-import type { Staff } from "./types.js";
+import { bail } from "./errors.js";
+import type { AuditRow, SalaryRate, Staff } from "./types.js";
 
 export type Sql = postgres.Sql;
 
@@ -87,4 +88,85 @@ export async function loginFailed(q: Sql, key: string, now: number, max: number,
 /** Forgets failed sign-ins for this key after a successful sign-in. */
 export async function loginClear(q: Sql, key: string): Promise<void> {
   await q`DELETE FROM login_attempts WHERE key = ${key}`;
+}
+
+// ---------- staff records ----------
+
+export async function staffAll(q: Sql): Promise<Staff[]> {
+  return q<Staff[]>`SELECT * FROM staff ORDER BY id`;
+}
+
+export async function staffGet(q: Sql, id: string): Promise<Staff | null> {
+  const rows = await q<Staff[]>`SELECT * FROM staff WHERE id = ${id}`;
+  return rows[0] ?? null;
+}
+
+/** Any record by ID, including deleted ones (admins can still open those). */
+export async function findStaff(q: Sql, id: string): Promise<Staff> {
+  return (await staffGet(q, id)) ?? bail("Staff record not found.");
+}
+
+/** Writes a complete record (update of an existing id). */
+export async function staffUpdate(q: Sql, s: Staff): Promise<void> {
+  const { id, ...rest } = s;
+  await q`UPDATE staff SET ${q(rest)} WHERE id = ${id}`;
+}
+
+/**
+ * Inserts a new record with the next ID, in one transaction, so two simultaneous saves can never receive the
+ * same ID. The counter means a deleted ID is never reused. `q` must be a transaction.
+ */
+export async function staffInsertNew(q: Sql, s: Omit<Staff, "id">): Promise<string> {
+  await q`SELECT pg_advisory_xact_lock(hashtext('staff_id'))`;
+  const last = (await q<{ value: number }[]>`SELECT value FROM counters WHERE name = 'staff_id'`)[0]?.value ?? 0;
+  const max = (await q<{ m: number }[]>`SELECT COALESCE(MAX(substr(id, 6)::int), 0) AS m FROM staff`)[0]?.m ?? 0;
+  const next = Math.max(last, max) + 1;
+  await q`
+    INSERT INTO counters (name, value) VALUES ('staff_id', ${next})
+    ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value`;
+  const id = `AMDG-${String(next).padStart(4, "0")}`;
+  await q`INSERT INTO staff ${q({ id, ...s })}`;
+  return id;
+}
+
+/** Changes only the photo or card key of a record (so a slow card build cannot overwrite other edits). */
+export async function staffSetFile(q: Sql, id: string, column: "photo_id" | "card_id", key: string, updatedAt: string): Promise<void> {
+  if (column === "photo_id") await q`UPDATE staff SET photo_id = ${key}, updated_at = ${updatedAt} WHERE id = ${id}`;
+  else await q`UPDATE staff SET card_id = ${key}, updated_at = ${updatedAt} WHERE id = ${id}`;
+}
+
+/** Every audit entry about one staff member, oldest first. */
+export async function auditList(q: Sql, target: string): Promise<AuditRow[]> {
+  return q<AuditRow[]>`
+    SELECT at, actor, action, reason, "before", "after" FROM audit_log WHERE target = ${target} ORDER BY id`;
+}
+
+// ---------- pay rates ----------
+
+export async function rateInsert(q: Sql, r: Omit<SalaryRate, "id">): Promise<void> {
+  await q`
+    INSERT INTO salary_rates (staff_id, effective_from, daily_rate, reason, actor, created_at)
+    VALUES (${r.staff_id}, ${r.effective_from}, ${r.daily_rate}, ${r.reason}, ${r.actor}, ${r.created_at})`;
+}
+
+/** One staff member's pay rates, oldest first (a later entry with the same date wins). */
+export async function ratesForStaff(q: Sql, staffId: string): Promise<SalaryRate[]> {
+  return q<SalaryRate[]>`
+    SELECT id, staff_id, effective_from, daily_rate, reason, actor, created_at FROM salary_rates
+    WHERE staff_id = ${staffId} ORDER BY effective_from, id`;
+}
+
+/** Everyone's pay rates, each list oldest first. */
+export async function allRates(q: Sql): Promise<Map<string, SalaryRate[]>> {
+  const rows = await q<SalaryRate[]>`
+    SELECT id, staff_id, effective_from, daily_rate, reason, actor, created_at FROM salary_rates
+    ORDER BY effective_from, id`;
+  const map = new Map<string, SalaryRate[]>();
+  for (const r of rows) map.set(r.staff_id, [...(map.get(r.staff_id) ?? []), r]);
+  return map;
+}
+
+/** The cached current pay rate on the staff record. */
+export async function setDailyRate(q: Sql, id: string, rate: number, updatedAt: string): Promise<void> {
+  await q`UPDATE staff SET daily_rate = ${rate}, updated_at = ${updatedAt} WHERE id = ${id}`;
 }

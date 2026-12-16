@@ -38,3 +38,24 @@ export interface Account {
   staff: Staff | null;
   version: number;
 }
+
+/** One pay-per-day rate and the day it starts to apply. */
+export interface SalaryRate {
+  id: number;
+  staff_id: string;
+  effective_from: string; // YYYY-MM-DD
+  daily_rate: number;
+  reason: string;
+  actor: string;
+  created_at: string;
+}
+
+/** One entry of the audit log, shown in a staff member's history. */
+export interface AuditRow {
+  at: string;
+  actor: string;
+  action: string;
+  reason: string;
+  before: string;
+  after: string;
+}
