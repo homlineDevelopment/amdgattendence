@@ -26,6 +26,10 @@ Requires Rust (stable) and Node.js 22.
 2. In `rust/`, set the environment variables below, then run `cargo run`.
 3. Open http://localhost:8080.
 
+### Windows shortcut (no Docker)
+
+Copy `rust/.env.example` to `rust/.env` and fill it in, then run `.\run-local.ps1` from the repository root. It loads `rust/.env` (the server does not read `.env` files itself), builds the frontend if `frontend/dist` is missing, and starts the server. Add `-Rebuild` to force a frontend rebuild, or `-Dev` to also start the Vite dev server.
+
 For frontend development, run `npm run dev` in `frontend/` (port 5173). It proxies `/api` to the Rust server on port 8080.
 
 ### Environment variables
