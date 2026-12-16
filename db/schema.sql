@@ -25,9 +25,17 @@ CREATE TABLE IF NOT EXISTS staff (
     dob             TEXT NOT NULL DEFAULT '',
     daily_rate      INTEGER NOT NULL DEFAULT 0,      -- pay per day present, whole units (the rate now)
     deleted_at      TEXT NOT NULL DEFAULT '',        -- '' = live; a time = deleted (kept as a company record)
-    session_version INTEGER NOT NULL DEFAULT 0       -- bumped to sign out existing sessions
+    session_version INTEGER NOT NULL DEFAULT 0,      -- bumped to sign out existing sessions
+    aadhaar_enc     TEXT NOT NULL DEFAULT '',        -- Aadhaar number, AES-256-GCM encrypted (never plain text)
+    aadhaar_last4   TEXT NOT NULL DEFAULT '',        -- last 4 digits, for showing it masked
+    aadhaar_hash    TEXT NOT NULL DEFAULT ''         -- keyed hash, to spot the same number on two records
 );
 CREATE UNIQUE INDEX IF NOT EXISTS staff_email_ci ON staff (lower(email));
+CREATE UNIQUE INDEX IF NOT EXISTS staff_aadhaar_hash ON staff (aadhaar_hash) WHERE aadhaar_hash <> '';
+-- For a database created before the Aadhaar field existed:
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS aadhaar_enc   TEXT NOT NULL DEFAULT '';
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS aadhaar_last4 TEXT NOT NULL DEFAULT '';
+ALTER TABLE staff ADD COLUMN IF NOT EXISTS aadhaar_hash  TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS admins (
     email           TEXT PRIMARY KEY,                -- always lower case

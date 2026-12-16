@@ -4,7 +4,7 @@ import { createApp } from "./app.js";
 import { verifyCode } from "./auth.js";
 import type { AppContext } from "./context.js";
 import { MemoryStore } from "./storage.js";
-import { cookieFor, freshContext, TEST_SECRET } from "./testing.js";
+import { aadhaarFrom, cookieFor, freshContext, TEST_SECRET } from "./testing.js";
 
 let ctx: AppContext;
 let app: ReturnType<typeof createApp>;
@@ -267,5 +267,78 @@ describe("photo, ID card and the QR check", () => {
     const r = await jsonOf(await call("POST", "/api/cards/rebuild", { cookie: ADMIN }));
     expect(r.errors).toEqual([]);
     expect(r.rebuilt).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("Aadhaar number", () => {
+  const N1 = aadhaarFrom("23456789012");
+  const N2 = aadhaarFrom("98765432101");
+  let id = "";
+  let other = "";
+
+  beforeAll(async () => {
+    id = (await jsonOf(await call("POST", "/api/staff", { cookie: ADMIN, json: { ...NEW, email: "aadhaar1@example.test", password: "aadhaar-pass-1", aadhaar: `${N1.slice(0, 4)} ${N1.slice(4, 8)} ${N1.slice(8)}` } }))).id;
+    other = (await jsonOf(await call("POST", "/api/staff", { cookie: ADMIN, json: { ...NEW, email: "aadhaar2@example.test", password: "aadhaar-pass-2" } }))).id;
+  });
+
+  it("is saved encrypted, and only the masked number comes back", async () => {
+    const row = (await ctx.sql`SELECT aadhaar_enc, aadhaar_last4, aadhaar_hash FROM staff WHERE id = ${id}`)[0] as Record<string, string>;
+    expect(row.aadhaar_last4).toBe(N1.slice(-4));
+    expect(row.aadhaar_enc).not.toContain(N1);
+    expect(row.aadhaar_enc.length).toBeGreaterThan(20);
+    expect(row.aadhaar_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    for (const path of [`/api/staff/${id}`, "/api/staff", `/api/staff/${id}/history`]) {
+      const text = await (await call("GET", path, { cookie: ADMIN })).text();
+      expect(text).not.toContain(N1);
+      expect(text).not.toContain("aadhaar_enc");
+      expect(text).not.toContain("aadhaar_hash");
+    }
+    expect((await jsonOf(await call("GET", `/api/staff/${id}`, { cookie: ADMIN }))).aadhaar_masked).toBe(`XXXX XXXX ${N1.slice(-4)}`);
+    expect((await jsonOf(await call("GET", `/api/staff/${other}`, { cookie: ADMIN }))).aadhaar_masked).toBe("");
+
+    const mine = (await call("POST", "/api/login", { json: { email: "aadhaar1@example.test", password: "aadhaar-pass-1" } })).headers.get("set-cookie")!.split(";")[0] as string;
+    const me = await jsonOf(await call("GET", "/api/me", { cookie: mine }));
+    expect(me.staff.aadhaar_masked).toBe(`XXXX XXXX ${N1.slice(-4)}`);
+    expect(JSON.stringify(me)).not.toContain(N1);
+  });
+
+  it("rejects numbers that are not valid, and a number already on another record", async () => {
+    const post = async (aadhaar: string) => jsonOf(await call("PUT", `/api/staff/${other}`, { cookie: ADMIN, json: { ...NEW, email: "aadhaar2@example.test", aadhaar } }));
+    expect((await post("1234")).error).toBe("Enter a valid 12-digit Aadhaar number.");
+    expect((await post(N1.slice(0, 11) + ((Number(N1[11]) + 1) % 10))).error).toBe("Enter a valid 12-digit Aadhaar number.");
+    expect((await post(N1)).error).toBe("Another record already uses this Aadhaar number.");
+    expect((await post(N2)).id).toBe(other);
+  });
+
+  it("an edit without a number keeps the saved one; a new number replaces it", async () => {
+    await call("PUT", `/api/staff/${id}`, { cookie: ADMIN, json: { ...NEW, email: "aadhaar1@example.test", department: "Stores" } });
+    expect((await jsonOf(await call("GET", `/api/staff/${id}`, { cookie: ADMIN }))).aadhaar_masked).toBe(`XXXX XXXX ${N1.slice(-4)}`);
+    const N3 = aadhaarFrom("34567890123");
+    await call("PUT", `/api/staff/${id}`, { cookie: ADMIN, json: { ...NEW, email: "aadhaar1@example.test", aadhaar: N3 } });
+    expect((await jsonOf(await call("GET", `/api/staff/${id}`, { cookie: ADMIN }))).aadhaar_masked).toBe(`XXXX XXXX ${N3.slice(-4)}`);
+    await call("PUT", `/api/staff/${id}`, { cookie: ADMIN, json: { ...NEW, email: "aadhaar1@example.test", aadhaar: N1 } }); // put it back
+  });
+
+  it("only an admin can see the full number, and each viewing is logged", async () => {
+    expect((await call("GET", `/api/staff/${id}/aadhaar`)).status).toBe(401);
+    const mine = (await call("POST", "/api/login", { json: { email: "aadhaar1@example.test", password: "aadhaar-pass-1" } })).headers.get("set-cookie")!.split(";")[0] as string;
+    expect((await call("GET", `/api/staff/${id}/aadhaar`, { cookie: mine })).status).toBe(403); // not even their own
+
+    const res = await call("GET", `/api/staff/${id}/aadhaar`, { cookie: ADMIN });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ aadhaar: N1, formatted: `${N1.slice(0, 4)} ${N1.slice(4, 8)} ${N1.slice(8)}` });
+    const hist = (await (await call("GET", `/api/staff/${id}/history`, { cookie: ADMIN })).json()) as { action: string; actor: string }[];
+    expect(hist.filter((h) => h.action === "aadhaar_view")).toEqual([{ action: "aadhaar_view", actor: "admin@amdg.test", reason: "full number shown to an admin", before: "", after: "", at: expect.any(String) }]);
+
+    const none = await call("GET", "/api/staff/AMDG-0001/aadhaar", { cookie: ADMIN });
+    expect(none.status).toBe(400);
+    const missing = (await ctx.sql`SELECT id FROM staff WHERE aadhaar_enc = '' LIMIT 1`)[0]?.id as string;
+    expect((await jsonOf(await call("GET", `/api/staff/${missing}/aadhaar`, { cookie: ADMIN }))).error).toBe("No Aadhaar number on file.");
+  });
+
+  it("the audit history shows the masked number only", async () => {
+    const hist = (await (await call("GET", `/api/staff/${id}/history`, { cookie: ADMIN })).json()) as { after: string }[];
+    expect(hist.some((h) => h.after.includes(`XXXX XXXX ${N1.slice(-4)}`))).toBe(true);
   });
 });

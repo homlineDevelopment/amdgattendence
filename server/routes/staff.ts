@@ -6,6 +6,7 @@ import { bytesResponse, canView, currentUser, readJson, requireAdmin } from "../
 import { account, checkLogin } from "../login.js";
 import * as model from "../model.js";
 import { normalizePhoto } from "../card.js";
+import { formatAadhaar } from "../aadhaar.js";
 import { publicStaff } from "../types.js";
 
 const WRONG = "Wrong email or password, or the account is not active.";
@@ -103,6 +104,13 @@ export function staffRoutes(app: Hono, ctx: AppContext): void {
   app.post("/api/staff/:id/password/auto", async (c) => {
     const me = await requireAdmin(ctx, c);
     return c.json({ password: await model.resetPassword(ctx, c.req.param("id"), me.email) });
+  });
+
+  /** The full Aadhaar number (admins only). Every viewing is recorded in the person's history. */
+  app.get("/api/staff/:id/aadhaar", async (c) => {
+    const me = await requireAdmin(ctx, c);
+    const digits = await model.revealAadhaar(ctx, c.req.param("id"), me.email);
+    return c.json({ aadhaar: digits, formatted: formatAadhaar(digits) }, 200, { "Cache-Control": "no-store" });
   });
 
   /** The audit history of one staff member (admins only). */

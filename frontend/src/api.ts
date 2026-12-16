@@ -128,6 +128,8 @@ export const api = {
     request<{ ok: boolean }>("POST", `/api/staff/${enc(id)}/salary`, body),
   addBonus: (id: string, body: { period: string; amount: number; awarded_on: string; reason: string }) =>
     request<{ ok: boolean }>("POST", `/api/staff/${enc(id)}/bonus`, body),
+  /** Admin: the full Aadhaar number. Each viewing is recorded in the person's history. */
+  revealAadhaar: (id: string) => request<{ aadhaar: string; formatted: string }>("GET", `/api/staff/${enc(id)}/aadhaar`),
   salaryOverview: () => request<SalaryRow[]>("GET", "/api/salary/overview"),
 
   departments: () => request<DepartmentRow[]>("GET", "/api/departments"),

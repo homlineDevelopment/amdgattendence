@@ -22,6 +22,7 @@ const ACTION_LABELS: Record<string, string> = {
   password: "Password changed",
   payment: "Payment recorded",
   payment_correction: "Payment corrected",
+  aadhaar_view: "Aadhaar number viewed",
   salary: "Salary changed",
   bonus: "Bonus added",
   department: "Department changed",
@@ -39,6 +40,7 @@ export function StaffDetailPage() {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [history, setHistory] = useState<AuditRow[]>([]);
   const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [aadhaar, setAadhaar] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(init.notice ?? null);
   const [shownPassword, setShownPassword] = useState<string | null>(init.password ?? null);
@@ -65,6 +67,19 @@ export function StaffDetailPage() {
   useEffect(() => {
     reload().catch((e) => setLoadError(errorText(e)));
   }, [reload]);
+
+  /** Shows the full Aadhaar number for 30 seconds. Each viewing is recorded in the person's history. */
+  async function showAadhaar() {
+    setNotice(null);
+    try {
+      const r = await api.revealAadhaar(id);
+      setAadhaar(r.formatted);
+      setTimeout(() => setAadhaar(null), 30_000);
+      void reload();
+    } catch (e) {
+      setNotice({ ok: false, msg: errorText(e) });
+    }
+  }
 
   /** Runs an action, shows the result, then reloads the record. */
   async function act(fn: () => Promise<ActionResult>, okMsg: string) {
@@ -183,6 +198,22 @@ export function StaffDetailPage() {
               {staff.name} <span className={`badge badge-${staff.status}`}>{deleted ? "Deleted" : staff.status}</span>
             </h3>
             <InfoTable staff={staff} />
+            {staff.aadhaar_masked && (
+              <p>
+                {aadhaar ? (
+                  <>
+                    Aadhaar number: <strong>{aadhaar}</strong>{" "}
+                    <button type="button" className="secondary" onClick={() => setAadhaar(null)}>
+                      Hide
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="secondary" onClick={() => void showAadhaar()}>
+                    Show full Aadhaar number
+                  </button>
+                )}
+              </p>
+            )}
           </div>
         </div>
 

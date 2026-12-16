@@ -128,6 +128,7 @@ export function InfoTable({ staff }: { staff: Staff }) {
     ["Mobile", staff.mobile],
     ["Address", staff.address],
     ["Date of birth", staff.dob],
+    ["Aadhaar", staff.aadhaar_masked ?? ""],
     ["Joined", staff.join_date],
     ["Status", staff.status],
     ["Daily pay rate", staff.daily_rate ? money(staff.daily_rate) : ""],

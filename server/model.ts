@@ -1,6 +1,7 @@
 // Staff records, photos, ID cards, passwords and the audit log: the business rules.
 // Port of the staff parts of rust/src/model.rs. Payments, salary and departments are in pay.ts.
 
+import { decryptAadhaar, encryptAadhaar, hashAadhaar, maskAadhaar, requireAadhaar } from "./aadhaar.js";
 import { hashPassword, randomPassword, verifyCode, verifyPassword } from "./auth.js";
 import { buildCard } from "./card.js";
 import type { AppContext } from "./context.js";
@@ -43,6 +44,7 @@ export interface StaffForm {
   notes: string;
   daily_rate: number;
   password: string; // blank on create = random password; blank on edit = keep current
+  aadhaar: string; // 12 digits (spaces allowed); blank = none on create, keep the saved one on edit
 }
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -64,6 +66,7 @@ export function parseStaffForm(body: unknown): StaffForm {
     notes: str(b.notes),
     daily_rate: int(b.daily_rate),
     password: str(b.password),
+    aadhaar: str(b.aadhaar),
   };
 }
 
@@ -123,6 +126,7 @@ export function snapshot(s: Staff): string {
     exit_date: s.exit_date,
     exit_reason: s.exit_reason,
     deleted_at: s.deleted_at,
+    aadhaar: maskAadhaar(s.aadhaar_last4), // never the number itself
   });
 }
 
@@ -190,6 +194,15 @@ export async function save(ctx: AppContext, f: StaffForm, actor: string): Promis
     bail(`Password must be at least ${MIN_PASSWORD_LEN} characters.`);
   }
 
+  // An Aadhaar number is validated, checked for duplicates and encrypted; it is never kept in plain text.
+  let aadhaar: { enc: string; last4: string; hash: string } | null = null;
+  if (f.aadhaar.trim() !== "") {
+    const digits = requireAadhaar(f.aadhaar);
+    const hash = hashAadhaar(ctx.cfg.aadhaarKey, digits);
+    if (existing.some((r) => r.aadhaar_hash === hash && r.id !== f.id)) bail("Another record already uses this Aadhaar number.");
+    aadhaar = { enc: encryptAadhaar(ctx.cfg.aadhaarKey, digits), last4: digits.slice(-4), hash };
+  }
+
   // New record with no password: a random one, shown to the admin once.
   let generated: string | null = null;
   let newHash: string | null = null;
@@ -210,6 +223,11 @@ export async function save(ctx: AppContext, f: StaffForm, actor: string): Promis
     s.role = f.role.trim();
     s.department = f.department.trim();
     s.notes = f.notes.trim();
+    if (aadhaar) {
+      s.aadhaar_enc = aadhaar.enc;
+      s.aadhaar_last4 = aadhaar.last4;
+      s.aadhaar_hash = aadhaar.hash;
+    }
   };
 
   let id: string;
@@ -258,6 +276,9 @@ export async function save(ctx: AppContext, f: StaffForm, actor: string): Promis
       daily_rate: f.daily_rate,
       deleted_at: "",
       session_version: 0,
+      aadhaar_enc: "",
+      aadhaar_last4: "",
+      aadhaar_hash: "",
     };
     apply(s);
     id = await tx(ctx.sql, async (q) => {
@@ -412,3 +433,13 @@ export async function cardBytes(ctx: AppContext, id: string): Promise<Uint8Array
 
 /** The audit history of one staff member, oldest first. */
 export const auditFor = (ctx: AppContext, staffId: string): Promise<AuditRow[]> => auditList(ctx.sql, staffId);
+
+/** The full Aadhaar number, for an admin who asked to see it. Each viewing is written to the audit log. */
+export async function revealAadhaar(ctx: AppContext, id: string, actor: string): Promise<string> {
+  const s = await find(ctx, id);
+  if (s.aadhaar_enc === "") bail("No Aadhaar number on file.");
+  const digits = decryptAadhaar(ctx.cfg.aadhaarKey, s.aadhaar_enc);
+  if (digits === null) bail("The saved Aadhaar number cannot be read. The encryption key (AADHAAR_KEY) has changed.");
+  await auditPut(ctx.sql, actor, "aadhaar_view", id, "full number shown to an admin");
+  return digits;
+}

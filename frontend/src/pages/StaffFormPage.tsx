@@ -17,6 +17,7 @@ const EMPTY: StaffInput = {
   notes: "",
   daily_rate: 0,
   password: "",
+  aadhaar: "",
 };
 
 type Field = Exclude<keyof StaffInput, "daily_rate">;
@@ -28,6 +29,7 @@ export function StaffFormPage() {
   const [form, setForm] = useState<StaffInput>(EMPTY);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savedAadhaar, setSavedAadhaar] = useState("");
 
   useEffect(() => {
     if (!id) return;
@@ -49,7 +51,9 @@ export function StaffFormPage() {
           notes: s.notes,
           daily_rate: s.daily_rate,
           password: "",
+          aadhaar: "",
         });
+        setSavedAadhaar(s.aadhaar_masked ?? "");
       })
       .catch((e) => {
         if (active) setError(errorText(e));
@@ -151,6 +155,17 @@ export function StaffFormPage() {
               value={form.password}
               onChange={text("password")}
               placeholder={isNew ? "Blank = random password" : "Blank = keep current"}
+            />
+          </label>
+          <label>
+            Aadhaar number
+            <input
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={14}
+              value={form.aadhaar}
+              onChange={text("aadhaar")}
+              placeholder={savedAadhaar ? `Saved (${savedAadhaar}). Leave blank to keep` : "12 digits (optional)"}
             />
           </label>
         </div>

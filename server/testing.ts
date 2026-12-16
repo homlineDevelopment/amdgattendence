@@ -1,6 +1,7 @@
 // Helpers for tests: a fresh local Postgres schema per test file, and an in-memory file store.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { verhoeffCheckDigit } from "./aadhaar.js";
 import { createCookie } from "./auth.js";
 import type { Config } from "./config.js";
 import type { AppContext } from "./context.js";
@@ -18,6 +19,7 @@ export function testConfig(over: Partial<Config> = {}): Config {
     bucket: "test",
     storageDir: undefined,
     sessionSecret: TEST_SECRET,
+    aadhaarKey: TEST_SECRET,
     adminEmail: "admin@amdg.test",
     adminPassword: "admin-password-1",
     publicUrl: "http://localhost:8080",
@@ -57,3 +59,6 @@ export async function addStaff(ctx: AppContext, over: Record<string, string | nu
   await ctx.sql`INSERT INTO staff ${ctx.sql(row)}`;
   return row.id;
 }
+
+/** A syntactically valid Aadhaar number made from 11 digits (the 12th is the check digit). */
+export const aadhaarFrom = (payload11: string): string => payload11 + verhoeffCheckDigit(payload11);

@@ -1,3 +1,5 @@
+import { maskAadhaar } from "./aadhaar.js";
+
 /** One staff member or intern (a row of the staff table). */
 export interface Staff {
   id: string;
@@ -22,14 +24,19 @@ export interface Staff {
   daily_rate: number; // pay per day present, whole units (the rate now)
   deleted_at: string; // "" = live record
   session_version: number; // bumped to sign out existing sessions
+  aadhaar_enc: string; // encrypted Aadhaar number; never sent to the browser
+  aadhaar_last4: string;
+  aadhaar_hash: string; // keyed hash for duplicate checks; never sent to the browser
 }
 
-/** What the browser may see: a staff record without the password hash and session version. */
-export type PublicStaff = Omit<Staff, "password_hash" | "session_version">;
+/** What the browser may see: no password hash, session version or Aadhaar data, only the masked Aadhaar number. */
+export type PublicStaff = Omit<Staff, "password_hash" | "session_version" | "aadhaar_enc" | "aadhaar_last4" | "aadhaar_hash"> & {
+  aadhaar_masked: string;
+};
 
 export function publicStaff(s: Staff): PublicStaff {
-  const { password_hash: _p, session_version: _v, ...rest } = s;
-  return rest;
+  const { password_hash: _p, session_version: _v, aadhaar_enc: _e, aadhaar_last4: last4, aadhaar_hash: _h, ...rest } = s;
+  return { ...rest, aadhaar_masked: maskAadhaar(last4) };
 }
 
 /** Who a signed-in email is: an admin or a staff member, the live staff record, and the session version. */

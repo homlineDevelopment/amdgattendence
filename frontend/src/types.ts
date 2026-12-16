@@ -20,6 +20,8 @@ export interface Staff {
   created_at: string;
   updated_at: string;
   daily_rate: number;
+  /** The Aadhaar number with all but the last 4 digits hidden ("XXXX XXXX 1234"), or "". */
+  aadhaar_masked: string;
   /** "" for a live record; otherwise when it was deleted (kept as a company record). */
   deleted_at: string;
 }
@@ -43,6 +45,8 @@ export interface StaffInput {
   notes: string;
   daily_rate: number;
   password: string;
+  /** 12 digits, spaces allowed. Blank = none on create, keep the saved one on edit. */
+  aadhaar: string;
 }
 
 export interface SaveResult {

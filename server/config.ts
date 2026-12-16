@@ -11,6 +11,8 @@ export interface Config {
   storageDir: string | undefined;
   /** At least 32 characters. Signs session cookies and ID-card check codes. */
   sessionSecret: string;
+  /** Encrypts Aadhaar numbers. Set AADHAAR_KEY and never change it, or saved numbers cannot be read. Defaults to SESSION_SECRET. */
+  aadhaarKey: string;
   adminEmail: string | undefined;
   adminPassword: string | undefined;
   /** Public address, printed in the ID card QR code (no trailing slash). */
@@ -44,6 +46,7 @@ export function loadConfig(env: Env = process.env): Config {
     bucket: env.SUPABASE_BUCKET?.trim() || "amdg-files",
     storageDir,
     sessionSecret,
+    aadhaarKey: env.AADHAAR_KEY?.trim() || sessionSecret,
     adminEmail: env.ADMIN_EMAIL?.trim().toLowerCase() || undefined,
     adminPassword,
     publicUrl,
