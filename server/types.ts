@@ -1,0 +1,40 @@
+/** One staff member or intern (a row of the staff table). */
+export interface Staff {
+  id: string;
+  photo_id: string; // storage key of the photo; "" = no photo
+  name: string;
+  address: string;
+  mobile: string;
+  email: string;
+  join_date: string;
+  position: string;
+  role: string;
+  department: string;
+  exit_date: string;
+  exit_reason: string;
+  notes: string;
+  status: string;
+  card_id: string; // storage key of the ID card PDF; "" = no card yet
+  password_hash: string; // never sent to the browser
+  created_at: string;
+  updated_at: string;
+  dob: string;
+  daily_rate: number; // pay per day present, whole units (the rate now)
+  deleted_at: string; // "" = live record
+  session_version: number; // bumped to sign out existing sessions
+}
+
+/** What the browser may see: a staff record without the password hash and session version. */
+export type PublicStaff = Omit<Staff, "password_hash" | "session_version">;
+
+export function publicStaff(s: Staff): PublicStaff {
+  const { password_hash: _p, session_version: _v, ...rest } = s;
+  return rest;
+}
+
+/** Who a signed-in email is: an admin or a staff member, the live staff record, and the session version. */
+export interface Account {
+  is_admin: boolean;
+  staff: Staff | null;
+  version: number;
+}
