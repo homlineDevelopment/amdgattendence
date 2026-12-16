@@ -5,6 +5,7 @@ import type { AppContext } from "./context.js";
 import { ApiError } from "./errors.js";
 import { ensureAdmin } from "./login.js";
 import { attendanceRoutes } from "./routes/attendance.js";
+import { payRoutes } from "./routes/pay.js";
 import { staffRoutes } from "./routes/staff.js";
 
 export function createApp(ctx: AppContext): Hono {
@@ -18,6 +19,7 @@ export function createApp(ctx: AppContext): Hono {
 
   staffRoutes(app, ctx);
   attendanceRoutes(app, ctx);
+  payRoutes(app, ctx);
 
   app.notFound((c) => c.json({ error: "Not found." }, 404));
   app.onError((err, c) => {

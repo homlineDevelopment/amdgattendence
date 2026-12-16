@@ -1,6 +1,6 @@
 import postgres from "postgres";
 import { bail } from "./errors.js";
-import type { AuditRow, SalaryRate, Staff } from "./types.js";
+import type { AuditRow, Bonus, Payment, SalaryRate, Staff } from "./types.js";
 
 export type Sql = postgres.Sql;
 
@@ -169,4 +169,58 @@ export async function allRates(q: Sql): Promise<Map<string, SalaryRate[]>> {
 /** The cached current pay rate on the staff record. */
 export async function setDailyRate(q: Sql, id: string, rate: number, updatedAt: string): Promise<void> {
   await q`UPDATE staff SET daily_rate = ${rate}, updated_at = ${updatedAt} WHERE id = ${id}`;
+}
+
+// ---------- payments ----------
+
+export async function paymentInsert(q: Sql, p: Omit<Payment, "id">): Promise<void> {
+  await q`
+    INSERT INTO payments (staff_id, period, amount, paid_on, note, created_at)
+    VALUES (${p.staff_id}, ${p.period}, ${p.amount}, ${p.paid_on}, ${p.note}, ${p.created_at})`;
+}
+
+/** Every payment made for one period (YYYY-MM). */
+export async function paymentsInPeriod(q: Sql, period: string): Promise<Payment[]> {
+  return q<Payment[]>`
+    SELECT id, staff_id, period, amount, paid_on, note, created_at FROM payments
+    WHERE period = ${period} ORDER BY paid_on, id`;
+}
+
+/** Payments for one staff member, newest first. */
+export async function paymentsForStaff(q: Sql, staffId: string): Promise<Payment[]> {
+  return q<Payment[]>`
+    SELECT id, staff_id, period, amount, paid_on, note, created_at FROM payments
+    WHERE staff_id = ${staffId} ORDER BY paid_on DESC, id DESC`;
+}
+
+export async function paymentGet(q: Sql, id: number): Promise<Payment | null> {
+  const rows = await q<Payment[]>`SELECT id, staff_id, period, amount, paid_on, note, created_at FROM payments WHERE id = ${id} FOR UPDATE`;
+  return rows[0] ?? null;
+}
+
+/** Corrects the amount, payment date and note of one payment. The period and staff member stay the same. */
+export async function paymentUpdate(q: Sql, id: number, amount: number, paidOn: string, note: string): Promise<void> {
+  await q`UPDATE payments SET amount = ${amount}, paid_on = ${paidOn}, note = ${note} WHERE id = ${id}`;
+}
+
+// ---------- bonuses ----------
+
+export async function bonusInsert(q: Sql, b: Omit<Bonus, "id">): Promise<void> {
+  await q`
+    INSERT INTO bonuses (staff_id, period, amount, awarded_on, reason, actor, created_at)
+    VALUES (${b.staff_id}, ${b.period}, ${b.amount}, ${b.awarded_on}, ${b.reason}, ${b.actor}, ${b.created_at})`;
+}
+
+/** One staff member's bonuses, newest first. */
+export async function bonusesForStaff(q: Sql, staffId: string): Promise<Bonus[]> {
+  return q<Bonus[]>`
+    SELECT id, staff_id, period, amount, awarded_on, reason, actor, created_at FROM bonuses
+    WHERE staff_id = ${staffId} ORDER BY period DESC, id DESC`;
+}
+
+/** Bonus totals per staff member for a month ("2026-11") or a whole year ("2026"). */
+export async function bonusTotals(q: Sql, periodPrefix: string): Promise<Map<string, number>> {
+  const rows = await q<{ staff_id: string; total: number }[]>`
+    SELECT staff_id, SUM(amount)::int AS total FROM bonuses WHERE period LIKE ${`${periodPrefix}%`} GROUP BY staff_id`;
+  return new Map(rows.map((r) => [r.staff_id, r.total] as const));
 }

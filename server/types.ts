@@ -66,3 +66,26 @@ export interface AuditRow {
   before: string;
   after: string;
 }
+
+/** A payment made to one staff member for one month. */
+export interface Payment {
+  id: number;
+  staff_id: string;
+  period: string; // YYYY-MM
+  amount: number;
+  paid_on: string;
+  note: string;
+  created_at: string;
+}
+
+/** A bonus for one month, added to what the person is owed. */
+export interface Bonus {
+  id: number;
+  staff_id: string;
+  period: string; // YYYY-MM
+  amount: number;
+  awarded_on: string;
+  reason: string;
+  actor: string;
+  created_at: string;
+}
