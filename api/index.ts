@@ -1,4 +1,4 @@
-// Vercel function: every /api/* request lands here (one function, so the free plan's function limit is no issue).
+// Vercel function: every /api/* request is rewritten to this file by vercel.json (one function, so the free plan's function limit is no issue).
 // The app is created on the first request, so a missing setting shows up as a clear JSON error, not a crash.
 
 import { getRequestListener } from "@hono/node-server";

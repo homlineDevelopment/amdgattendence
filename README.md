@@ -83,7 +83,7 @@ Use Supabase's backups (*Database, Backups*) or `pg_dump "$DATABASE_URL" > backu
 
 | Path | What it does |
 |---|---|
-| `api/[...route].ts` | The Vercel function: every `/api/*` request |
+| `api/index.ts` | The Vercel function: every `/api/*` request (rewritten here by `vercel.json`) |
 | `server/app.ts`, `server/routes/` | Routes and the access rules for each one |
 | `server/model.ts` | Staff records, passwords, photos, ID cards, audit log |
 | `server/attendance.ts` | Check-in and check-out, the 50 m rule, reports |
